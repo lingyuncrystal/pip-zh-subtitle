@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>真实脚本注入验证</title>
+<style>
+  body { margin: 0; padding: 16px; background: #0d1016; color: #e8edf5;
+         font: 15px/1.7 -apple-system, "PingFang SC", sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .hint { color: #93a1b8; font-size: 13px; margin: 0 0 12px; }
+  video { width: 100%; max-width: 100%; border-radius: 10px; background: #000; }
+  .row { padding: 9px 12px; border-radius: 8px; margin-bottom: 7px; font-size: 13.5px; }
+  .pass { background: #14301f; color: #6fe3a8; }
+  .fail { background: #3a1618; color: #ff9a9a; }
+  .info { background: #141a24; color: #9fb0c9; word-break: break-all; }
+  pre { background: #0a0e14; padding: 12px; border-radius: 8px; font-size: 12px;
+        white-space: pre-wrap; word-break: break-all; color: #9fb0c9; }
+</style>
+</head>
+<body>
+<h1>真实脚本注入验证</h1>
+<p class="hint">直接调用 pip-zh-subtitle.user.js 里的 srtToVtt / injectSubtitle，验证它真的生成了 Alook 能读的 &lt;track src="blob:"&gt;。</p>
+
+<video id="v" controls playsinline muted preload="auto"
+       src="http://127.0.0.1:8081/media/test.mp4"></video>
+
+<div id="out" style="margin-top:12px"></div>
+<pre id="dump"></pre>
+
+<script>
+(async function () {
+  const out = document.getElementById('out');
+  const dump = document.getElementById('dump');
+  const video = document.getElementById('v');
+
+  let pass = 0;
+  let fail = 0;
+  const check = (name, cond, detail) => {
+    const el = document.createElement('div');
+    el.className = 'row ' + (cond ? 'pass' : 'fail');
+    el.textContent = (cond ? '✓ ' : '✗ ') + name + (detail !== undefined ? '  →  ' + detail : '');
+    out.appendChild(el);
+    cond ? pass++ : fail++;
+  };
+  const info = (text) => {
+    const el = document.createElement('div');
+    el.className = 'row info';
+    el.textContent = text;
+    out.appendChild(el);
+  };
+
+  // ---------- 运行时从正式脚本生成带出口的副本 ----------
+  const NAMES = ['normalizeCode', 'extractCodeFromText', 'parseSrt', 'decodeBytes',
+                 'pickBestEntry', 'pickSimplifiedSrt', 'hasChineseTrack', 'toSiteAbsolute',
+                 'srtToVtt', 'injectSubtitle', 'injectBlobTrack', 'removeOwnTracks'];
+  const source = await (await fetch('../pip-zh-subtitle.user.js', { cache: 'no-cache' })).text();
+  const tail = source.lastIndexOf('})();');
+  if (tail === -1) { info('无法注入出口'); return; }
+  (0, eval)(source.slice(0, tail) +
+    '\nglobalThis.__t = {' + NAMES.join(', ') + '};\n' + source.slice(tail));
+  const T = window.__t;
+  info('脚本副本已生成，出口函数 ' + NAMES.length + ' 个');
+
+  // ---------- 一份「脏」SRT：逗号时间戳 + ASS 标记 + HTML 标签 + 多行 ----------
+  const SRT = [
+    '1', '00:00:00,500 --> 00:00:03,500', '第一句：带逗号时间戳', '',
+    '2', '00:00:04,000 --> 00:00:07,500', '{\\an8}第二句<b>含标记</b>', '',
+    '3', '00:00:08,000 --> 00:00:11,500', '第三句第一行', '第三句第二行', '',
+  ].join('\r\n');
+
+  const cues = T.parseSrt(SRT);
+  check('先决条件：SRT 解析出 3 条', cues.length === 3, cues.length);
+
+  // ---------- 调用真实注入流程 ----------
+  const result = await T.injectSubtitle(video, SRT, cues);
+  info('injectSubtitle 返回：channel=' + result.channel + ' count=' + result.count);
+  check('走了 Blob 通道（悬浮窗唯一认的通道）', result.channel === 'blob', result.channel);
+
+  // ---------- 关键结构断言：DOM 里必须有 <track src="blob:..."> ----------
+  const trackEl = video.querySelector('track[data-pip-zh-sub-track]');
+  check('DOM 中存在脚本插入的 <track>', Boolean(trackEl));
+  if (trackEl) {
+    const src = trackEl.getAttribute('src') || '';
+    info('track.src = ' + src.slice(0, 46) + '…');
+    check('src 是 blob: 协议', src.startsWith('blob:'), src.slice(0, 24));
+    check('kind=subtitles', trackEl.kind === 'subtitles', trackEl.kind);
+    check('srclang=zh', trackEl.srclang === 'zh', trackEl.srclang);
+    check('label 有中文标识', /中文/.test(trackEl.label || ''), trackEl.label);
+  }
+
+  check('textTracks 只有 1 条', video.textTracks.length === 1, video.textTracks.length);
+  // 用 DOM 里的 <track> 反查自己的轨，而不是假定 textTracks[0] 就是它
+  const own = trackEl ? trackEl.track : null;
+  check('能通过 DOM track 元素取到轨道对象', Boolean(own));
+  check('轨道 cues 已加载', Boolean(own && own.cues && own.cues.length === 3),
+        own && own.cues ? own.cues.length : 'null');
+  check('mode = showing', Boolean(own && own.mode === 'showing'), own && own.mode);
+  check('cue 文本已剥离标记',
+        Boolean(own && own.cues && own.cues[1] && /含标记/.test(own.cues[1].text) &&
+                !/<b>/.test(own.cues[1].text)),
+        own && own.cues && own.cues[1] ? own.cues[1].text : '');
+
+  // ---------- 关键回归：自己插的轨不能被当成「站点已有中文字幕」 ----------
+  check('hasChineseTrack 排除自身（否则脚本会自我禁用）',
+        T.hasChineseTrack(video) === false, T.hasChineseTrack(video));
+
+  // ---------- 幂等：再注入一次不应叠加 ----------
+  const again = await T.injectSubtitle(video, SRT, cues);
+  check('二次注入仍走 Blob 通道', again.channel === 'blob', again.channel);
+  check('二次注入后仍只有 1 条轨（不叠加）', video.textTracks.length === 1, video.textTracks.length);
+  check('二次注入后 DOM 仍只有 1 个 track 元素',
+        video.querySelectorAll('track[data-pip-zh-sub-track]').length === 1,
+        video.querySelectorAll('track[data-pip-zh-sub-track]').length);
+
+  // ---------- 清理能力 ----------
+  T.removeOwnTracks(video);
+  check('removeOwnTracks 后 DOM 无 track 元素',
+        video.querySelectorAll('track[data-pip-zh-sub-track]').length === 0);
+  const afterRemoveModes = [...video.textTracks].map((t) => t.mode).join(',');
+  check('removeOwnTracks 后无显示中的轨',
+        ![...video.textTracks].some((t) => t.mode === 'showing'),
+        afterRemoveModes || '(无轨道)');
+
+  // 恢复一份，方便肉眼确认字幕真的画在画面上
+  await T.injectSubtitle(video, SRT, cues);
+  check('恢复注入成功', video.textTracks.length === 1, video.textTracks.length);
+
+  const summary = document.createElement('div');
+  summary.className = 'row ' + (fail ? 'fail' : 'pass');
+  summary.style.fontWeight = '700';
+  summary.textContent = '结果：pass=' + pass + '  fail=' + fail;
+  out.appendChild(summary);
+
+  // 播到第 5 秒，让字幕出现在画面上
+  video.currentTime = 5;
+  video.play().catch(() => {});
+
+  setInterval(() => {
+    dump.textContent = 'currentTime=' + video.currentTime.toFixed(2) +
+      '  readyState=' + video.readyState +
+      '  textTracks=' + video.textTracks.length +
+      '  mode=' + (video.textTracks[0] ? video.textTracks[0].mode : '-') +
+      '  cues=' + (video.textTracks[0] && video.textTracks[0].cues ? video.textTracks[0].cues.length : '-');
+  }, 500);
+})();
+</script>
+</body>
+</html>

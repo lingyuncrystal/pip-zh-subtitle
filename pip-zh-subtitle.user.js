@@ -1,0 +1,1054 @@
+// ==UserScript==
+// @name         悬浮窗中文字幕 · 自动外挂
+// @namespace    https://github.com/lingyuncrystal/pip-zh-subtitle
+// @author       lingyuncrystal
+// @license      MIT
+// @icon         data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAADhlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAQKADAAQAAAABAAAAQAAAAABlmWCKAAADf0lEQVR4Ae1bP28TMRR/tigTCxJqSReaioopUQUViAGmDkggtg5IXRDwHfgI/Q78W5AY2BADQycYEChFVcqCGjWwNKJCYmFqJJv37mLHvdylbprk7Dt78fn52X6/n599jnMPIKRyM8BOAJ9VqrVbTLB7krOb2G4JG58HYGdP0McEVOWhBPiLHe8yIT9LLt932jufsIzi45MNAXz+Uv0hcP4Uu7t8fJdOaLRAiI39X81XaI0YZtFQAi5U61dmgL9GpZVhnbhahy7Q6IJY/9Nu/siyMZOAykL9DjD2lgE7l9XYB7kE+Q+kXOv8bH5IszeVAALPGH+HDWbSGnko60op7qeRMEBA7Pas4fvMJyeJPKELciW5HHhCkcdr3m+3T2CKijShhA0LRzAfKdBu7+uGlwY6KSNs0RvNqDhjPLPeq84Q9R9nry7C7LXFvsDhp4OtPTj4tpduYfw6f4mV0TlBE3BxoXYbhZnveQJfe7Ka3qlj0h3YzCYAMdKBDg9LH8lsvQS4ZHcdwzExc+g0qzrXHkDH24FXgtJK5ORev9HNXEpz6KG0TG1S7ygfqWoCsLRk05h0CPz3Z5u26lPSW7UmAA3SWPUSwNnHHzblSCZWTUD+v+qmSX7/F6xBwDQNcGesQIA7c5GPJcED8uHdnVGDB7gzF/lYEjwgH97dGTV4gDtzkY8lwQPy4d2dUYMHuDMX+Vhi3ghZW0DXTwBuXZDGNllD0IojERBdkVvev+mRHH0o/R5g7QH0ZwPdt/uQyFbbZE8AXoVn/ttiO5qDeqVfAoEAB71yqiaV3gOsN8Fh0/Lg68aw6onVvblOH66dLpXeAwIBp3Mg/1vrTwLmq8tWn5b6DzlGsN/ejrCHJVCUGR0Vh+EB8nDUTvxr18eqCcANgD45L0UysZoHoV1EPzcuBsZ9OBrHocfARlijpD2Agg2UsOi5iVUTQJEWRQeu8JlYNQG9MJOWUipw3uphjSDqgxCV8EPiR/i98PMCg8cAGvEYQ2leKIxHCEAhr1SXv6DQyxAZBSorx92/0Wlv38B6oXT0EugJBMXYRGEmSqMgeRwwIdYRjgZP0JIEQBRRgTE2WNclhYIkDBaRa8loEcI2QAAJKbaGYmyK4AmEISteKJMARQLF2NC6obKPiWwnDGnBUgpPchNUcjMvb+CkyQI+M4oqocCKIoXOJjCGYukY+A/YWQJyZatFNgAAAABJRU5ErkJggg==
+// @version      0.2.0
+// @description  视频没有中文字幕时，按番号自动从字幕库取简体中文 SRT，挂成 TextTrack；浏览器悬浮窗 / 画中画会自动显示（已在 iOS Alook 悬浮播放实测通过）
+// @match        *://*/*
+// @grant        GM_xmlhttpRequest
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_deleteValue
+// @grant        GM_registerMenuCommand
+// @connect      subtitlecat.com
+// @connect      www.subtitlecat.com
+// @run-at       document-idle
+// @noframes
+// ==/UserScript==
+
+(function () {
+    'use strict';
+
+    /* ===== 模块 0：常量与运行时状态 ===== */
+
+    const SCRIPT_TAG = '[PipZhSub]';
+
+    // 缓存 key 带脚本前缀与版本号，结构变更时升版本号（规范约定）
+    const CACHE_PREFIX = 'pip-zh-sub/v1/';
+    const CACHE_KEY_HOSTS = CACHE_PREFIX + 'hosts';
+    const CACHE_TTL_MS = 30 * 24 * 3600 * 1000;
+
+    const SUB_SOURCE_BASE = 'https://www.subtitlecat.com';
+
+    // 自动生效的站点：这些站点的视频页几乎都有番号，命中即自动跑
+    const AUTO_HOSTS = [
+        'getav.net',
+        'missav.com', 'missav.ai', 'missav.ws', 'missav.org',
+        'jable.tv',
+        'netflav.com', 'netflav1.com',
+        '7mmtv.sx', '7mmtv.tv',
+    ];
+
+    // 番号前缀黑名单：这些「字母+数字」是格式名/协议名，不是番号
+    const PREFIX_BLOCKLIST = new Set([
+        'HTTP', 'HTTPS', 'WWW', 'COM', 'NET', 'ORG', 'HTML', 'HTML5', 'PHP', 'JSON',
+        'MP4', 'MKV', 'AVI', 'M3U8', 'FLV', 'WEBM', 'MOV', 'TS', 'IMG', 'JPG', 'JPEG',
+        'PNG', 'GIF', 'WEBP', 'SVG', 'CSS', 'JS', 'API', 'CDN', 'IOS', 'APP',
+        'HD', 'FHD', 'UHD', 'SD', 'K', 'P', 'GB', 'MB', 'KB', 'TB',
+        'V', 'VER', 'EP', 'NO', 'VOL', 'PART', 'PT',
+        'VP', 'AVC', 'HEVC', 'DIVX', 'XVID', 'MPEG', 'HDR', 'FPS', 'WIFI',
+        'GPU', 'CPU', 'RAM', 'SSD', 'HDD', 'USB', 'PDF', 'RT', 'AT', 'ON', 'IN',
+    ]);
+
+    const TRACK_LABEL = '中文（自动）';
+    const TRACK_LANG = 'zh';
+
+    const VIDEO_POLL_INTERVAL_MS = 300;
+    const VIDEO_POLL_MAX_TRIES = 100;   // 300ms × 100 ≈ 30s，慢网络足够
+    const REQUEST_TIMEOUT_MS = 20000;
+
+    // 时间轴偏移的调整步长（秒）：0.5 秒是肉眼可辨、又不至于一次调过头的粒度
+    const OFFSET_STEP = 0.5;
+
+    const state = {
+        busy: false,            // 防止并发重复查询
+        attached: false,        // 本次页面是否已挂载成功
+        // 用普通 Set 而非 WeakSet：collectOwnTracks 需要遍历它，WeakSet 不可迭代
+        injectedTracks: new Set(),
+        lastError: '',
+        lastChannel: '',   // 'blob' | 'cue'，用于诊断显示走了哪条通道
+        lastCode: null,
+        lastSrt: null,
+        lastVideo: null,
+        lastOffset: null,
+    };
+
+    /* ===== 模块 1：通用工具 ===== */
+
+    function log(...args) {
+        console.log(SCRIPT_TAG, ...args);
+    }
+
+    // 存储统一包一层：GM 不可用时退回 localStorage，失败静默降级（规范约定）
+    function gmGet(key, fallback) {
+        try {
+            if (typeof GM_getValue === 'function') return GM_getValue(key, fallback);
+            const raw = localStorage.getItem(key);
+            return raw === null ? fallback : JSON.parse(raw);
+        } catch (err) {
+            return fallback;
+        }
+    }
+
+    function gmSet(key, value) {
+        try {
+            if (typeof GM_setValue === 'function') { GM_setValue(key, value); return true; }
+            localStorage.setItem(key, JSON.stringify(value));
+            return true;
+        } catch (err) {
+            return false;
+        }
+    }
+
+    function gmDelete(key) {
+        try {
+            if (typeof GM_deleteValue === 'function') { GM_deleteValue(key); return; }
+            localStorage.removeItem(key);
+        } catch (err) { /* 忽略 */ }
+    }
+
+    // 轻量提示条：不碰页面布局，pointer-events 关闭，避免挡住播放器控件
+    let toastEl = null;
+    let toastTimer = 0;
+    function toast(text, duration = 2600) {
+        try {
+            if (!toastEl) {
+                toastEl = document.createElement('div');
+                toastEl.setAttribute('data-pip-zh-sub', 'toast');
+                toastEl.style.cssText = [
+                    'position:fixed', 'left:50%', 'bottom:96px', 'transform:translateX(-50%)',
+                    'max-width:82vw', 'padding:10px 16px', 'border-radius:999px',
+                    'background:rgba(20,24,32,.94)', 'color:#e8edf5', 'font-size:14px',
+                    'line-height:1.45', 'text-align:center', 'z-index:2147483647',
+                    'box-shadow:0 6px 24px rgba(0,0,0,.36)', 'pointer-events:none',
+                    'transition:opacity .2s', 'opacity:0', 'word-break:break-all',
+                ].join(';');
+                (document.body || document.documentElement).appendChild(toastEl);
+            }
+            toastEl.textContent = text;
+            toastEl.style.opacity = '1';
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                if (toastEl) toastEl.style.opacity = '0';
+            }, duration);
+        } catch (err) { /* 提示失败不影响主流程 */ }
+    }
+
+    /* ===== 模块 2：番号提取与归一化 ===== */
+
+    // 分隔符分三种情况处理：连字符/下划线最可信；纯拼接（SSIS001）常见；
+    // 空格分隔只在「前缀是全大写」时才认（SSIS 001 认，hello world 2026 不认），
+    // 否则任何「英文单词 + 空格 + 数字」都会被误判成番号。
+    const CODE_RE = /\b([A-Za-z]{2,6})([-_\s]?)(\d{2,5})\b/g;
+
+    /**
+     * 把各种写法归一成字幕库认的形式：jur-958 / JUR00958 / jur_958 → JUR-958
+     * 跨站同一性主键必须先归一化再当缓存键或查询参数（规范第 10 条）。
+     */
+    function normalizeCode(prefix, digits) {
+        const p = String(prefix || '').toUpperCase();
+        const n = String(digits || '').replace(/^0+(?=\d{3})/, '');
+        if (!p || !n) return '';
+        if (PREFIX_BLOCKLIST.has(p)) return '';
+        return p + '-' + n;
+    }
+
+    /**
+     * 从一段文本里找最可能的番号。优先取「紧邻字幕/中文标记」或位于 URL 路径中的那个，
+     * 否则退回第一个通过黑名单过滤的候选。
+     */
+    function extractCodeFromText(text) {
+        if (!text) return '';
+        const source = String(text).replace(/[\uFF01-\uFF5E]/g, (ch) =>
+            String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+        const found = [];
+        let match;
+        CODE_RE.lastIndex = 0;
+        while ((match = CODE_RE.exec(source)) !== null) {
+            const rawPrefix = match[1];
+            const separator = match[2] || '';
+            // 空格分隔且前缀不是全大写 → 几乎可以断定是普通英文短语，直接丢弃
+            if (separator && /\s/.test(separator) && rawPrefix !== rawPrefix.toUpperCase()) continue;
+            const code = normalizeCode(rawPrefix, match[3]);
+            if (!code) continue;
+            // 记录上下文，供打分用
+            const after = source.slice(match.index, match.index + match[0].length + 12);
+            found.push({ code, raw: match[0], after });
+        }
+        if (!found.length) return '';
+
+        const scored = found.map((item) => {
+            let score = 0;
+            if (/字幕|中文|中字|chinese|sub(title)?/i.test(item.after)) score += 40;
+            // 番号本身带连字符的更可信（JUR-958 比 JUR958 更像正式写法）
+            if (/[-_]/.test(item.raw)) score += 20;
+            // 出现在文件路径形态里的更可信
+            if (/videos?|detail|watch|play/i.test(source)) score += 10;
+            return { ...item, score };
+        }).sort((a, b) => b.score - a.score);
+
+        return scored[0].code;
+    }
+
+    function detectCode() {
+        // 顺序有讲究：URL 路径 > 页面标题 > 页面内第一段可见文本
+        const fromPath = extractCodeFromText(decodeURIComponent(location.pathname + location.search));
+        if (fromPath) return fromPath;
+        const fromTitle = extractCodeFromText(document.title);
+        if (fromTitle) return fromTitle;
+        const heading = document.querySelector('h1, h2, .title, [class*="title"]');
+        if (heading && heading.textContent) {
+            return extractCodeFromText(heading.textContent.slice(0, 300));
+        }
+        return '';
+    }
+
+    /* ===== 模块 3：网络请求（GM_xhr 绕 CORS，退回 fetch） ===== */
+
+    function requestBinary(url) {
+        return new Promise((resolve, reject) => {
+            if (typeof GM_xmlhttpRequest === 'function') {
+                GM_xmlhttpRequest({
+                    method: 'GET',
+                    url,
+                    responseType: 'arraybuffer',
+                    timeout: REQUEST_TIMEOUT_MS,
+                    headers: { Referer: SUB_SOURCE_BASE + '/' },
+                    onload(res) {
+                        if (res.status >= 200 && res.status < 300 && res.response) {
+                            resolve(res.response);
+                        } else {
+                            reject(new Error('HTTP ' + res.status));
+                        }
+                    },
+                    onerror() { reject(new Error('网络请求失败')); },
+                    ontimeout() { reject(new Error('请求超时')); },
+                });
+                return;
+            }
+            // 没有 GM 权限时只能用 fetch，跨站大概率被 CORS 拦，属于降级路径
+            fetch(url, { credentials: 'omit' })
+                .then((res) => {
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    return res.arrayBuffer();
+                })
+                .then(resolve, reject);
+        });
+    }
+
+    function requestText(url) {
+        return requestBinary(url).then(decodeBytes);
+    }
+
+    /**
+     * 中文 SRT 常见 UTF-8 与 GBK 两种编码，硬按 UTF-8 解会整片乱码。
+     * 这里先严格试 UTF-8，失败再试 GB18030/GBK/BIG5，最后才宽松 UTF-8。
+     */
+    function decodeBytes(buffer) {
+        const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+        const order = ['utf-8', 'gb18030', 'gbk', 'big5'];
+        for (const encoding of order) {
+            try {
+                return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+            } catch (err) { /* 换下一个编码 */ }
+        }
+        try {
+            return new TextDecoder('utf-8').decode(bytes);
+        } catch (err) {
+            return '';
+        }
+    }
+
+    /* ===== 模块 4：字幕源查询（SubtitleCat） ===== */
+
+    /**
+     * 把站点内的链接统一成绝对地址。字幕库的链接有三种写法，处理方式不同：
+     *   1) /subs/1827/x.srt   —— 站根绝对，直接用
+     *   2) subs/1827/x.srt    —— 无前导斜杠的站根相对；若按「详情页相对」解析会拼出
+     *                            /subs/1827/subs/1827/x.srt 这种重复路径（实测踩过）
+     *   3) x.srt              —— 真正的同目录相对
+     */
+    function toSiteAbsolute(href, baseUrl) {
+        const raw = String(href || '').trim();
+        if (!raw) return '';
+        if (/^https?:\/\//i.test(raw)) return raw;
+        const origin = new URL(SUB_SOURCE_BASE + '/').origin;
+        if (raw.startsWith('/')) return new URL(raw, origin).href;
+        if (/^subs\//i.test(raw)) return new URL('/' + raw, origin).href;
+        return new URL(raw, baseUrl).href;
+    }
+
+    function parseHtml(html) {
+        return new DOMParser().parseFromString(html, 'text/html');
+    }
+
+    /**
+     * 在检索结果里挑最像「简体中文」的一条。
+     * 打分依据：slug/标题含 zh-cn 最高，其次含中文相关字样，再参考下载量。
+     */
+    function pickBestEntry(doc) {
+        const rows = [...doc.querySelectorAll('table.sub-table tbody tr')];
+        const candidates = [];
+        for (const row of rows) {
+            const anchor = row.querySelector('td a[href^="subs/"]');
+            if (!anchor) continue;
+            const href = anchor.getAttribute('href') || '';
+            const label = (anchor.textContent || '').trim();
+            let score = 0;
+            if (/zh[-_. ]?cn|zh[-_. ]?hans/i.test(href) || /简|简体/i.test(label)) score += 100;
+            if (/zh[-_. ]?cn|zh[-_. ]?hans/i.test(label)) score += 60;
+            if (/中文|中字/.test(label)) score += 30;
+            if (/zh[-_. ]?tw|繁/i.test(href + label)) score += 15;
+            const downloads = /([\d,]+)\s*downloads?/i.exec(row.textContent || '');
+            if (downloads) score += Math.min(parseInt(downloads[1].replace(/,/g, ''), 10) / 100, 20);
+            candidates.push({ href, label, score });
+        }
+        if (!candidates.length) return null;
+        candidates.sort((a, b) => b.score - a.score);
+        return candidates[0];
+    }
+
+    /**
+     * 详情页里挑简体中文的 .srt 直链；抓不到就按命名规律拼一个。
+     * 规律实测：subs/1827/JUR-958.zh-cn(by transub).html → 同目录 -zh-CN.srt
+     */
+    function pickSimplifiedSrt(doc, detailUrl) {
+        const links = [...doc.querySelectorAll('a[href*=".srt"]')];
+        let best = null;
+        let bestScore = -Infinity;
+        for (const anchor of links) {
+            const href = anchor.getAttribute('href') || '';
+            let score = -100;
+            if (/-zh-CN\.srt$/i.test(href)) score = 100;
+            else if (/-zh-TW\.srt$/i.test(href)) score = 60;
+            else if (/-zh\.srt$/i.test(href)) score = 50;
+            if (score > bestScore) { bestScore = score; best = href; }
+        }
+        if (best && bestScore > 0) {
+            try {
+                const absolute = toSiteAbsolute(best, detailUrl);
+                if (absolute) return absolute;
+            } catch (err) { /* 落到下面的兜底 */ }
+        }
+        // 兜底：把 .html 换成 -zh-CN.srt（实测该站文件名就是这么排的）
+        if (/\.html?$/i.test(detailUrl)) {
+            return detailUrl.replace(/\.html?$/i, '-zh-CN.srt');
+        }
+        return '';
+    }
+
+    async function resolveSrtUrl(code) {
+        const searchUrl = SUB_SOURCE_BASE + '/index.php?search=' + encodeURIComponent(code);
+        const searchHtml = await requestText(searchUrl);
+        const searchDoc = parseHtml(searchHtml);
+        const entry = pickBestEntry(searchDoc);
+        if (!entry) {
+            log('检索无结果', code);
+            return '';
+        }
+        const detailUrl = toSiteAbsolute(entry.href, SUB_SOURCE_BASE + '/');
+        if (!detailUrl) return '';
+        log('命中条目', entry.label, detailUrl);
+        try {
+            const detailHtml = await requestText(detailUrl);
+            const srtUrl = pickSimplifiedSrt(parseHtml(detailHtml), detailUrl);
+            if (srtUrl) return srtUrl;
+        } catch (err) {
+            log('详情页解析失败，改用命名规律兜底', err);
+        }
+        return pickSimplifiedSrt(parseHtml(''), detailUrl);
+    }
+
+    /* ===== 模块 5：SRT 解析 ===== */
+
+    const TIME_LINE_RE =
+        /(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})/;
+
+    function timeToSeconds(h, m, s, ms) {
+        return (+h) * 3600 + (+m) * 60 + (+s) + (+String(ms).padEnd(3, '0')) / 1000;
+    }
+
+    /**
+     * 解析 SRT。除了标准格式，还要对付两类脏数据：
+     * 1) ASS 覆盖标记 {\an8}、<font> 等标签 —— 直接剥掉，否则会原样显示；
+     * 2) 序号行缺失或多行文本 —— 以时间轴行为锚点定位，不依赖序号。
+     */
+    function parseSrt(text) {
+        const cues = [];
+        const cleaned = String(text || '')
+            .replace(/^\uFEFF/, '')
+            .replace(/\r\n?/g, '\n');
+        const blocks = cleaned.split(/\n{2,}/);
+        for (const block of blocks) {
+            const lines = block.split('\n');
+            const timeIndex = lines.findIndex((line) => TIME_LINE_RE.test(line));
+            if (timeIndex === -1) continue;
+            const m = TIME_LINE_RE.exec(lines[timeIndex]);
+            if (!m) continue;
+            const start = timeToSeconds(m[1], m[2], m[3], m[4]);
+            const end = timeToSeconds(m[5], m[6], m[7], m[8]);
+            if (!(end > start)) continue;
+            const body = lines.slice(timeIndex + 1).join('\n')
+                .replace(/\{[^}]*\}/g, '')
+                .replace(/<\/?[^>]+>/g, '')
+                .replace(/&nbsp;/g, ' ')
+                .replace(/&amp;/g, '&')
+                .replace(/&lt;/g, '<')
+                .replace(/&gt;/g, '>')
+                .trim();
+            if (!body) continue;
+            cues.push({ start, end, text: body });
+        }
+        return cues;
+    }
+
+    /* ===== 模块 6：字幕轨道注入 ===== */
+
+    const OWN_TRACK_ATTR = 'data-pip-zh-sub-track';
+    const BLOB_TRACK_TIMEOUT_MS = 6000;   // 慢网络/大字幕文件留出余量
+    const CUES_WAIT_MS = 1500;            // 插入后等待 cues 填充的上限
+
+    function pickMainVideo() {
+        const videos = [...document.querySelectorAll('video')];
+        if (!videos.length) return null;
+        let best = null;
+        let bestArea = -1;
+        for (const video of videos) {
+            const rect = video.getBoundingClientRect();
+            const area = Math.max(rect.width, 0) * Math.max(rect.height, 0);
+            if (area > bestArea) { bestArea = area; best = video; }
+        }
+        return best || videos[0];
+    }
+
+    /**
+     * 判断播放器是否已经有中文字幕轨。
+     * 必须跳过自己插的轨——否则第二次进入页面时，「自己插的」会被误判成
+     * 「站点已有中文字幕」，脚本就再也不干活了。
+     */
+    /**
+     * 收集「本脚本插入的轨」。
+     * 关键：<track> 元素一插进 DOM，textTracks 里立刻就多出一条轨，而它的 load 事件
+     * 可能几百毫秒后才到。若只依赖 load 时登记，这段窗口里自己的轨会被误认成
+     * 「站点自带的中文字幕」，脚本随即自我禁用 —— 这个坑实测踩过。
+     */
+    function collectOwnTracks(video) {
+        const own = new Set(state.injectedTracks);
+        if (!video || typeof video.querySelectorAll !== 'function') return own;
+        for (const el of video.querySelectorAll('track[' + OWN_TRACK_ATTR + ']')) {
+            try {
+                if (el.track) own.add(el.track);
+            } catch (err) { /* 忽略 */ }
+        }
+        return own;
+    }
+
+    function hasChineseTrack(video) {
+        if (!video || !video.textTracks) return false;
+        const own = collectOwnTracks(video);
+        for (const track of video.textTracks) {
+            if (own.has(track)) continue;
+            if (track.kind !== 'subtitles' && track.kind !== 'captions') continue;
+            const lang = String(track.language || '').toLowerCase();
+            const label = String(track.label || '');
+            if (/^zh/.test(lang)) return true;
+            if (/中文|简体|繁体|中字|chinese|chs|cht/i.test(label)) return true;
+        }
+        return false;
+    }
+
+    function findOwnTextTrack(video) {
+        if (!video || !video.textTracks) return null;
+        const own = collectOwnTracks(video);
+        for (const track of video.textTracks) {
+            if (own.has(track)) return track;
+        }
+        return null;
+    }
+
+    /**
+     * 清掉本脚本插过的所有轨。
+     * <track> 节点删掉即可；通过 addTextTrack 建的轨对象删不掉，只能清空 cue 并关闭。
+     * 顺带回收 Blob URL，否则反复切换线路会一路积压内存。
+     */
+    function removeOwnTracks(video) {
+        if (!video) return;
+        const elements = [...video.querySelectorAll('track[' + OWN_TRACK_ATTR + ']')];
+        for (const el of elements) {
+            const src = el.getAttribute('src') || '';
+            if (el.track) state.injectedTracks.delete(el.track);
+            if (src.startsWith('blob:')) {
+                try { URL.revokeObjectURL(src); } catch (err) { /* 忽略 */ }
+            }
+            el.remove();
+        }
+        for (const track of [...(video.textTracks || [])]) {
+            if (!state.injectedTracks.has(track)) continue;
+            try {
+                const cues = track.cues || [];
+                for (let i = cues.length - 1; i >= 0; i -= 1) track.removeCue(cues[i]);
+                track.mode = 'disabled';
+            } catch (err) { /* 忽略 */ }
+        }
+    }
+
+    /**
+     * SRT → VTT。
+     * 悬浮窗只认 <track src> 加载的轨道，而浏览器只接受 VTT，
+     * 所以外站下回来的 SRT 必须先转：时间戳逗号改点、补 WEBVTT 头、剥掉内联标记
+     * （ASS 的 {\an8} 与 <font> 之类若留着，会在字幕里原样显示出来）。
+     */
+    function srtToVtt(srtText) {
+        const lines = String(srtText || '')
+            .replace(/^\uFEFF/, '')
+            .replace(/\r\n?/g, '\n')
+            .split('\n');
+        const body = [];
+        for (const rawLine of lines) {
+            if (/^\s*WEBVTT\s*$/i.test(rawLine)) continue;   // 已有头就丢掉，避免出现两个
+            if (TIME_LINE_RE.test(rawLine)) {
+                body.push(rawLine.replace(/,/g, '.').replace(/\s*-->\s*/, ' --> ').trim());
+                continue;
+            }
+            body.push(rawLine
+                .replace(/\{[^}]*\}/g, '')
+                .replace(/<\/?[^>]+>/g, '')
+                .replace(/&nbsp;/g, ' ')
+                .replace(/\s+$/, ''));
+        }
+        const text = body.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+        return 'WEBVTT\n\n' + text + '\n';
+    }
+
+    /** 把秒数格式化成 VTT 时间戳：HH:MM:SS.mmm */
+    function formatVttTimestamp(seconds) {
+        const total = Math.max(0, seconds);
+        const hours = Math.floor(total / 3600);
+        const minutes = Math.floor((total % 3600) / 60);
+        const secs = Math.floor(total % 60);
+        let millis = Math.round((total - Math.floor(total)) * 1000);
+        const pad = (value, width) => String(value).padStart(width, '0');
+        // 毫秒四舍五入可能进位到 1000，此时整体进一秒
+        if (millis >= 1000) return formatVttTimestamp(Math.floor(total) + 1);
+        return pad(hours, 2) + ':' + pad(minutes, 2) + ':' + pad(secs, 2) + '.' + pad(millis, 3);
+    }
+
+    /**
+     * 给整条 VTT 加时间偏移（秒）。正数=字幕推后，负数=字幕提前。
+     *
+     * 按「块」而不是按行处理：块内第一条时间轴行被改写，整块保留。
+     * 若整块落到 0 之前必须整块丢弃——只删时间轴行会在 VTT 里留下
+     * 没有时间轴的孤立文本行，解析器会直接报错。
+     */
+    function applyOffsetToVtt(vttText, offsetSeconds) {
+        if (!offsetSeconds) return vttText;
+        const blocks = String(vttText || '').replace(/\r\n?/g, '\n').split(/\n{2,}/);
+        const out = [];
+        for (const block of blocks) {
+            if (!block.trim()) continue;
+            if (/^\s*WEBVTT\s*$/i.test(block.trim())) { out.push('WEBVTT'); continue; }
+            const lines = block.split('\n');
+            const index = lines.findIndex((line) => TIME_LINE_RE.test(line));
+            if (index === -1) { out.push(block); continue; }   // NOTE / STYLE 段原样保留
+            const match = TIME_LINE_RE.exec(lines[index]);
+            const start = timeToSeconds(match[1], match[2], match[3], match[4]) + offsetSeconds;
+            const end = timeToSeconds(match[5], match[6], match[7], match[8]) + offsetSeconds;
+            if (end <= 0) continue;                            // 整块在视频开始之前
+            lines[index] = formatVttTimestamp(Math.max(0, start)) +
+                ' --> ' + formatVttTimestamp(Math.max(end, 0.001));
+            out.push(lines.join('\n'));
+        }
+        return out.join('\n\n') + '\n';
+    }
+
+    /** 数一条 VTT 里还有多少个带时间轴的块（用来判断偏移是否把内容全推没了） */
+    function countVttCues(vttText) {
+        let count = 0;
+        for (const line of String(vttText || '').split('\n')) {
+            if (TIME_LINE_RE.test(line)) count += 1;
+        }
+        return count;
+    }
+
+    /** 降级通道用：直接平移 cue 时间，负偏移越界的那部分裁掉 */
+    function shiftCues(cues, offsetSeconds) {
+        if (!offsetSeconds) return cues;
+        const shifted = [];
+        for (const cue of cues) {
+            const end = cue.end + offsetSeconds;
+            if (end <= 0) continue;
+            shifted.push({ start: Math.max(0, cue.start + offsetSeconds), end, text: cue.text });
+        }
+        return shifted;
+    }
+
+    /**
+     * 首选通道：把 VTT 做成 Blob URL 挂到 <track src> 上。
+     *
+     * 这是 iOS Alook 悬浮播放器唯一认的通道——实测结论：
+     *   静态 <track src="文件"> → 悬浮窗显示 ✅
+     *   <track src="blob:">     → 悬浮窗显示 ✅
+     *   addTextTrack + VTTCue   → 悬浮窗不显示 ❌
+     * 也就是说悬浮窗是「按 <track> 的 src 自己把字幕文件拉下来渲染」，
+     * 既不看 mode，也不认运行时创建的轨对象。
+     * 用 Blob 而非静态文件，是因为字幕内容要在运行时从外站取回。
+     */
+    function injectBlobTrack(video, vttText) {
+        return new Promise((resolve) => {
+            let blobUrl = '';
+            let timeoutTimer = 0;
+            let settled = false;
+            const cueDeadline = Date.now() + CUES_WAIT_MS;
+
+            const cleanup = () => {
+                if (!blobUrl) return;
+                try { URL.revokeObjectURL(blobUrl); } catch (err) { /* 忽略 */ }
+                blobUrl = '';
+            };
+
+            const finish = (ok) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timeoutTimer);
+                // 失败时不留下半成品轨，否则会和降级轨叠加成两条
+                if (!ok) {
+                    cleanup();
+                    try {
+                        if (ownElement) ownElement.remove();
+                        if (ownTrack) state.injectedTracks.delete(ownTrack);
+                    } catch (err) { /* 忽略 */ }
+                }
+                resolve(ok ? 1 : 0);
+            };
+
+            let ownElement = null;
+            let ownTrack = null;
+
+            // cues 是异步填充的：轮询而不是定一个固定延时猜（open 时机因浏览器而异）
+            const pollCues = () => {
+                if (settled) return;
+                const track = ownElement && ownElement.track;
+                const count = track && track.cues ? track.cues.length : 0;
+                if (count > 0) {
+                    try { track.mode = 'showing'; } catch (err) { log('设置轨道模式失败', err); }
+                    finish(true);
+                    return;
+                }
+                if (Date.now() >= cueDeadline) {
+                    log('等待 cues 超时');
+                    finish(false);
+                    return;
+                }
+                setTimeout(pollCues, 100);
+            };
+
+            try {
+                removeOwnTracks(video);
+                blobUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt' }));
+
+                const el = document.createElement('track');
+                el.setAttribute(OWN_TRACK_ATTR, '1');
+                el.kind = 'subtitles';
+                el.label = TRACK_LABEL;
+                el.srclang = TRACK_LANG;
+                el.src = blobUrl;
+
+                ownElement = el;
+                video.appendChild(el);
+
+                // 插入后立刻登记：textTracks 里此时已经有它了，不能被自己误判成站点字幕
+                try {
+                    if (el.track) {
+                        ownTrack = el.track;
+                        state.injectedTracks.add(el.track);
+                        el.track.mode = 'showing';
+                    }
+                } catch (err) { log('登记自插轨失败', err); }
+
+                el.addEventListener('load', () => {
+                    try {
+                        if (el.track) {
+                            ownTrack = el.track;
+                            state.injectedTracks.add(el.track);
+                            el.track.mode = 'showing';
+                        }
+                    } catch (err) { log('设置轨道模式失败', err); }
+                    pollCues();
+                }, { once: true });
+
+                el.addEventListener('error', () => {
+                    log('Blob 轨加载失败');
+                    finish(false);
+                }, { once: true });
+
+                timeoutTimer = setTimeout(() => {
+                    log('Blob 轨加载超时');
+                    finish(false);
+                }, BLOB_TRACK_TIMEOUT_MS);
+
+                // 个别环境下 load 事件可能不触发，直接开始轮询兜底
+                setTimeout(pollCues, 200);
+            } catch (err) {
+                log('插入 Blob 轨异常', err);
+                finish(false);
+            }
+        });
+    }
+
+    /**
+     * 降级通道：addTextTrack + VTTCue。
+     * 桌面 Chromium 下完全可用且不产生 Blob，但悬浮窗看不到，
+     * 所以只在前一条通道失败时使用。
+     */
+    function injectCues(video, cues) {
+        let track = findOwnTextTrack(video);
+        if (!track) {
+            if (typeof video.addTextTrack !== 'function') {
+                throw new Error('该播放器不支持 addTextTrack');
+            }
+            track = video.addTextTrack('subtitles', TRACK_LABEL, TRACK_LANG);
+            state.injectedTracks.add(track);
+        }
+        try {
+            const existing = track.cues || [];
+            for (let i = existing.length - 1; i >= 0; i -= 1) {
+                track.removeCue(existing[i]);
+            }
+        } catch (err) { log('清理旧 cue 失败', err); }
+
+        let added = 0;
+        for (const cue of cues) {
+            try {
+                track.addCue(new VTTCue(cue.start, cue.end, cue.text));
+                added += 1;
+            } catch (err) {
+                state.lastError = 'addCue 失败';
+            }
+        }
+        track.mode = 'showing';
+        return added;
+    }
+
+    /** 注入调度：先走悬浮窗可见的 Blob 通道，失败再退到 cue 通道 */
+    async function injectSubtitle(video, srtText, cues, offsetSeconds = 0) {
+        let offset = offsetSeconds || 0;
+        let vtt = applyOffsetToVtt(srtToVtt(srtText), offset);
+        let shifted = shiftCues(cues, offset);
+
+        // 偏移过大（尤其是很负的值）会把字幕全部移出视频范围，此时 VTT 只剩头、
+        // cue 一条不剩。若直接往下走会被判成「注入失败」，用户看到的是「挂载失败」，
+        // 完全猜不到真实原因。这里自动退回无偏移，并把实际生效的偏移回传给调用方。
+        if (offset && (!shifted.length || countVttCues(vtt) === 0)) {
+            log('偏移 ' + offset + 's 使字幕全部越界，自动退回无偏移');
+            offset = 0;
+            vtt = srtToVtt(srtText);
+            shifted = cues;
+        }
+
+        const blobOk = await injectBlobTrack(video, vtt);
+        if (blobOk) return { channel: 'blob', count: cues.length, offset };
+        try {
+            const added = injectCues(video, shifted);
+            if (added > 0) return { channel: 'cue', count: added, offset };
+        } catch (err) {
+            log('降级注入失败', err);
+        }
+        return { channel: 'none', count: 0, offset };
+    }
+
+    /* ===== 模块 7：缓存 ===== */
+
+    function readCache(code) {
+        const entry = gmGet(CACHE_PREFIX + code, null);
+        if (!entry || typeof entry !== 'object' || !entry.srt) return '';
+        if (Date.now() - (entry.ts || 0) > CACHE_TTL_MS) {
+            gmDelete(CACHE_PREFIX + code);
+            return '';
+        }
+        return entry.srt;
+    }
+
+    function writeCache(code, srt) {
+        gmSet(CACHE_PREFIX + code, { srt, ts: Date.now() });
+    }
+
+    function clearCache(code) {
+        gmDelete(CACHE_PREFIX + code);
+    }
+
+    /**
+     * 时间轴偏移按番号持久化（单位秒，正数=字幕推后）。
+     * 不同片源（4K / HD / 破解版）时长不一致，同一番号的偏移基本固定，
+     * 所以按番号记住，下次进同一片不用重调。
+     */
+    function readOffset(code) {
+        const value = Number(gmGet(CACHE_PREFIX + 'offset/' + code, 0));
+        return Number.isFinite(value) ? value : 0;
+    }
+
+    function writeOffset(code, seconds) {
+        const rounded = Math.round(seconds * 10) / 10;   // 0.1 秒精度足够
+        if (!rounded) {
+            gmDelete(CACHE_PREFIX + 'offset/' + code);
+            return 0;
+        }
+        gmSet(CACHE_PREFIX + 'offset/' + code, rounded);
+        return rounded;
+    }
+
+    function formatOffset(seconds) {
+        if (!seconds) return '0s（无偏移）';
+        return (seconds > 0 ? '+' : '') + seconds + 's（字幕' + (seconds > 0 ? '推后' : '提前') + '）';
+    }
+
+    /* ===== 模块 8：主流程 ===== */
+
+    async function attachChineseSubtitle(video, options = {}) {
+        const { force = false } = options;
+        if (!video) return false;
+        if (state.busy) return false;
+
+        const code = detectCode();
+        if (!code) {
+            if (force) toast('没识别到番号，无法自动查找字幕');
+            log('未识别到番号，跳过');
+            return false;
+        }
+
+        if (!force && hasChineseTrack(video)) {
+            log('播放器已有中文字幕轨，按约定不处理');
+            state.attached = true;
+            return true;
+        }
+
+        state.busy = true;
+        toast('正在查找 ' + code + ' 的中文字幕…', 9000);
+        try {
+            let srt = readCache(code);
+            const fromCache = Boolean(srt);
+            if (!srt) {
+                const srtUrl = await resolveSrtUrl(code);
+                if (!srtUrl) {
+                    toast(code + ' 没找到中文字幕');
+                    return false;
+                }
+                log('下载字幕', srtUrl);
+                srt = decodeBytes(await requestBinary(srtUrl));
+                if (!srt || srt.length < 16) {
+                    toast('字幕内容为空');
+                    return false;
+                }
+                writeCache(code, srt);
+            }
+            const cues = parseSrt(srt);
+            if (!cues.length) {
+                toast('字幕解析为空，格式可能不受支持');
+                return false;
+            }
+            const offset = readOffset(code);
+            const result = await injectSubtitle(video, srt, cues, offset);
+            if (result.channel === 'none') {
+                toast('字幕挂载失败（两种通道都没成功）', 4000);
+                return false;
+            }
+            state.attached = true;
+            state.lastChannel = result.channel;
+            // 记住现场，供「调延迟」时原地重新注入，不必重新联网下载
+            state.lastCode = code;
+            state.lastSrt = srt;
+            state.lastVideo = video;
+            state.lastOffset = offset;
+            const suffix = result.channel === 'cue' ? '［降级通道：悬浮窗可能不显示］' : '';
+            const effectiveOffset = result.offset || 0;
+            const offsetNote = effectiveOffset ? '，延迟 ' + formatOffset(effectiveOffset) : '';
+            toast('已挂载中文字幕 ' + result.count + ' 条（' + code +
+                  (fromCache ? '，来自缓存' : '') + offsetNote + '）' + suffix +
+                  '，现在起悬浮窗即可显示', 4600);
+            log('挂载成功', code, result.channel, result.count, '条');
+            return true;
+        } catch (err) {
+            state.lastError = err && err.message ? err.message : String(err);
+            log('挂载失败', err);
+            toast('字幕获取失败：' + state.lastError, 4000);
+            return false;
+        } finally {
+            state.busy = false;
+        }
+    }
+
+    /* ===== 模块 9：视频探测与替换监听 ===== */
+
+    function bindVideo(video) {
+        if (!video || video.dataset.pipZhSubBound === '1') return;
+        video.dataset.pipZhSubBound = '1';
+        // 站点切换清晰度/线路时常常重建 <video>，这里监听新节点后重挂
+        attachChineseSubtitle(video);
+    }
+
+    function scanVideos() {
+        const videos = [...document.querySelectorAll('video')];
+        if (!videos.length) return false;
+        for (const video of videos) bindVideo(video);
+        return true;
+    }
+
+    function observeVideoReplacement() {
+        const observer = new MutationObserver((mutations) => {
+            for (const mutation of mutations) {
+                for (const node of mutation.addedNodes) {
+                    if (!(node instanceof Element)) continue;
+                    if (node.tagName === 'VIDEO') {
+                        bindVideo(node);
+                        return;
+                    }
+                    const inner = node.querySelector && node.querySelector('video');
+                    if (inner) { bindVideo(inner); return; }
+                }
+            }
+        });
+        try {
+            observer.observe(document.documentElement, { childList: true, subtree: true });
+        } catch (err) { log('监听视频替换失败', err); }
+    }
+
+    function waitForVideo() {
+        if (scanVideos()) { observeVideoReplacement(); return; }
+        let tries = 0;
+        const timer = setInterval(() => {
+            tries += 1;
+            if (scanVideos()) {
+                clearInterval(timer);
+                observeVideoReplacement();
+                return;
+            }
+            if (tries >= VIDEO_POLL_MAX_TRIES) {
+                clearInterval(timer);
+                log('等待视频超时，放弃本次');
+            }
+        }, VIDEO_POLL_INTERVAL_MS);
+    }
+
+    /* ===== 模块 10：菜单与启动判定 ===== */
+
+    function isAutoHost() {
+        const host = location.hostname.replace(/^www\./, '');
+        return AUTO_HOSTS.some((item) => host === item || host.endsWith('.' + item));
+    }
+
+    function readHostWhitelist() {
+        const list = gmGet(CACHE_KEY_HOSTS, []);
+        return Array.isArray(list) ? list : [];
+    }
+
+    function toggleHostWhitelist() {
+        const host = location.hostname;
+        const list = readHostWhitelist();
+        const index = list.indexOf(host);
+        if (index >= 0) {
+            list.splice(index, 1);
+            gmSet(CACHE_KEY_HOSTS, list);
+            toast('已移除本站的常驻启用：' + host);
+        } else {
+            list.push(host);
+            gmSet(CACHE_KEY_HOSTS, list);
+            toast('已在本站常驻启用：' + host + '（刷新后生效）');
+        }
+    }
+
+    function registerMenus() {
+        if (typeof GM_registerMenuCommand !== 'function') return;
+        GM_registerMenuCommand('立刻搜索并挂载中文字幕', () => {
+            const video = pickMainVideo();
+            if (!video) { toast('当前页面没有找到视频'); return; }
+            attachChineseSubtitle(video, { force: true });
+        });
+        GM_registerMenuCommand('清除本番号字幕缓存', () => {
+            const code = detectCode();
+            if (!code) { toast('没识别到番号'); return; }
+            clearCache(code);
+            toast('已清除 ' + code + ' 的缓存');
+        });
+        GM_registerMenuCommand('字幕延迟 +0.5 秒（字幕推后）', () => adjustOffset(OFFSET_STEP));
+        GM_registerMenuCommand('字幕延迟 -0.5 秒（字幕提前）', () => adjustOffset(-OFFSET_STEP));
+        GM_registerMenuCommand('重置字幕延迟', () => adjustOffset(null));
+        GM_registerMenuCommand('在本站常驻启用 / 取消', toggleHostWhitelist);
+        GM_registerMenuCommand('显示诊断信息', () => {
+            const video = pickMainVideo();
+            const code = detectCode();
+            const lines = [
+                '站点：' + location.hostname,
+                '番号：' + (code || '（未识别）'),
+                '自动站点：' + (isAutoHost() ? '是' : '否'),
+                '白名单：' + (readHostWhitelist().includes(location.hostname) ? '是' : '否'),
+                '视频：' + (video ? '找到' : '无'),
+                '轨道数：' + (video && video.textTracks ? video.textTracks.length : 0),
+                '已有中文轨：' + (video ? (hasChineseTrack(video) ? '是' : '否') : '-'),
+                '已挂载：' + (state.attached ? '是' : '否'),
+                '延迟：' + formatOffset(readOffset(code || '')),
+                '通道：' + (state.lastChannel || '未注入'),
+                '忙：' + (state.busy ? '是' : '否'),
+                '最近错误：' + (state.lastError || '无'),
+            ];
+            log(lines.join('\n'));
+            toast(lines.join('／'), 8000);
+        });
+    }
+
+    /**
+     * 调整当前番号的时间轴偏移并立刻重新注入。
+     * delta 传 null 表示清零；偏移按番号持久化，刷新或换集后仍生效。
+     * 复用 state.lastSrt，所以调延迟不会重新联网下载字幕。
+     */
+    async function adjustOffset(delta) {
+        const code = state.lastCode || detectCode();
+        if (!code) { toast('没识别到番号'); return; }
+        const video = state.lastVideo || pickMainVideo();
+        if (!video) { toast('当前页面没有找到视频'); return; }
+
+        const current = readOffset(code);
+        const wanted = delta === null ? 0 : Math.round((current + delta) * 10) / 10;
+
+        if (!state.lastSrt) {
+            state.lastOffset = writeOffset(code, wanted);
+            toast(code + ' 的延迟已设为 ' + formatOffset(state.lastOffset) + '（本番号字幕尚未挂载）', 3600);
+            return;
+        }
+        const cues = parseSrt(state.lastSrt);
+        const result = await injectSubtitle(video, state.lastSrt, cues, wanted);
+        // 以实际生效的偏移为准：越界被回退时这里会拿到 0，避免存下一个用不了的值
+        state.lastOffset = writeOffset(code, result.offset || 0);
+        if (result.channel === 'none') {
+            toast('延迟调整后重新注入失败，已恢复 ' + formatOffset(state.lastOffset), 4000);
+            return;
+        }
+        const clamped = wanted !== (result.offset || 0)
+            ? '［原定 ' + formatOffset(wanted) + ' 会使字幕全部越出片长，已退回］'
+            : '';
+        toast('延迟 ' + formatOffset(state.lastOffset) + clamped + '　已重新注入 ' +
+              result.count + ' 条', clamped ? 5200 : 3600);
+    }
+
+    function shouldActivate() {
+        if (isAutoHost()) return true;
+        if (readHostWhitelist().includes(location.hostname)) return true;
+        // 非名单站点：只有 URL 里能明确看出番号才尝试，避免全站误伤
+        return Boolean(extractCodeFromText(decodeURIComponent(location.pathname)));
+    }
+
+    function boot() {
+        registerMenus();
+        if (!shouldActivate()) {
+            log('本页不满足启用条件，静默退出');
+            return;
+        }
+        waitForVideo();
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', boot, { once: true });
+    } else {
+        boot();
+    }
+})();

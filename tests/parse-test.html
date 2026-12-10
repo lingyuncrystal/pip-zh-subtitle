@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>字幕 URL 解析验证</title>
+<style>
+  body { margin: 0; padding: 16px; background: #0d1016; color: #e8edf5;
+         font: 15px/1.7 -apple-system, "PingFang SC", sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .hint { color: #93a1b8; font-size: 13px; margin: 0 0 12px; }
+  .row { padding: 9px 12px; border-radius: 8px; margin-bottom: 7px; font-size: 13.5px; }
+  .pass { background: #14301f; color: #6fe3a8; }
+  .fail { background: #3a1618; color: #ff9a9a; }
+  .info { background: #141a24; color: #9fb0c9; word-break: break-all; }
+  pre { background: #0a0e14; padding: 12px; border-radius: 8px; font-size: 12px;
+        white-space: pre-wrap; word-break: break-all; color: #9fb0c9; }
+</style>
+</head>
+<body>
+<h1>字幕 URL 解析验证</h1>
+<p class="hint">用真实的 SubtitleCat 检索页做样本，验证「挑条目 → 解析详情页 → 取简中直链」这条链路。</p>
+<div id="out"></div>
+<pre id="dump"></pre>
+
+<script>
+(async function () {
+  const out = document.getElementById('out');
+  const dump = document.getElementById('dump');
+
+  let pass = 0;
+  let fail = 0;
+  function check(name, condition, detail) {
+    const el = document.createElement('div');
+    el.className = 'row ' + (condition ? 'pass' : 'fail');
+    el.textContent = (condition ? '✓ ' : '✗ ') + name + (detail ? '  →  ' + detail : '');
+    out.appendChild(el);
+    if (condition) pass += 1; else fail += 1;
+  }
+  function info(text) {
+    const el = document.createElement('div');
+    el.className = 'row info';
+    el.textContent = text;
+    out.appendChild(el);
+  }
+
+  // ---------- 运行时生成「带测试出口」的脚本副本 ----------
+  // 不预先放一份 script-test.js，避免它和正式脚本不同步。
+  const NAMES = ['normalizeCode', 'extractCodeFromText', 'parseSrt', 'decodeBytes',
+                 'pickBestEntry', 'pickSimplifiedSrt', 'hasChineseTrack', 'toSiteAbsolute'];
+  const source = await (await fetch('../pip-zh-subtitle.user.js', { cache: 'no-cache' })).text();
+  const tail = source.lastIndexOf('})();');
+  if (tail === -1) { info('脚本结尾不是预期的 })();，无法注入'); return; }
+  const inject = '\nglobalThis.__pipZhSubTest = {' + NAMES.join(', ') + '};\n';
+  const patched = source.slice(0, tail) + inject + source.slice(tail);
+  (0, eval)(patched);   // 该副本只在测试页里执行
+  const T = window.__pipZhSubTest;
+  if (!T) { info('测试出口未生效'); return; }
+  info('脚本副本已生成，出口函数 ' + NAMES.length + ' 个');
+
+  // ---------- 1. 真实检索页：挑条目 ----------
+  const html = await (await fetch('fixtures/search-jur958.html', { cache: 'no-cache' })).text();
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const rows = doc.querySelectorAll('table.sub-table tbody tr').length;
+  info('真实检索页可解析行数：' + rows);
+  check('检索页能解析出结果行', rows > 0, rows + ' 行');
+
+  const entry = T.pickBestEntry(doc);
+  check('pickBestEntry 有结果', Boolean(entry));
+  let detailUrl = '';
+  if (entry) {
+    info('选中条目：' + entry.label);
+    check('选中项是简体中文那一条', /zh[-_. ]?cn|简体/i.test(entry.href + entry.label), entry.href);
+
+    detailUrl = new URL(entry.href, 'https://www.subtitlecat.com/').href;
+    check('详情页 URL 拼接正确', detailUrl.startsWith('https://www.subtitlecat.com/subs/'), detailUrl);
+
+    // ---------- 2. 详情页：挑简中 .srt（合成样本，结构与真实页面一致） ----------
+    const detailHtml = '<html><body>' +
+      '<a href="/subs/1831/JUR-958.zh-cn-af.srt">Afrikaans</a>' +
+      '<a href="/subs/1828/JUR-958.zh-cn-zh-TW.srt">Chinese (Traditional)</a>' +
+      '<a href="/subs/1827/JUR-958.zh-cn-zh-CN.srt">Chinese (Simplified)</a>' +
+      '<a href="/subs/1827/JUR-958.zh-cn-en.srt">English</a>' +
+      '</body></html>';
+    const detailDoc = new DOMParser().parseFromString(detailHtml, 'text/html');
+    const srtUrl = T.pickSimplifiedSrt(detailDoc, detailUrl);
+    check('详情页选中简体中文 .srt', /-zh-CN\.srt$/.test(srtUrl || ''), srtUrl);
+    check('简体优先于繁体', !/-zh-TW\.srt$/.test(srtUrl || ''), srtUrl);
+
+    // ---------- 3. 详情页抓不到链接时按命名规律兜底 ----------
+    const emptyDoc = new DOMParser().parseFromString('<html></html>', 'text/html');
+    const fallback = T.pickSimplifiedSrt(emptyDoc, detailUrl);
+    check('兜底拼接出 -zh-CN.srt', /-zh-CN\.srt$/.test(fallback || ''), fallback);
+
+    // ---------- 4. 三种链接写法（曾把路径拼重复的坑） ----------
+    info('—— 链接写法兼容性 ——');
+    const expect = 'https://www.subtitlecat.com/subs/1827/JUR-958.x-zh-CN.srt';
+    const forms = [
+      ['/subs/1827/JUR-958.x-zh-CN.srt', '站根绝对'],
+      ['subs/1827/JUR-958.x-zh-CN.srt', '站根相对无斜杠'],
+      ['JUR-958.x-zh-CN.srt', '同目录相对'],
+    ];
+    for (const [href, label] of forms) {
+      const got = T.toSiteAbsolute(href, detailUrl);
+      check('形式：' + label, got === expect, got);
+    }
+    check('不出现重复目录',
+      !String(T.toSiteAbsolute('subs/1827/a.srt', detailUrl)).includes('/subs/1827/subs/'),
+      T.toSiteAbsolute('subs/1827/a.srt', detailUrl));
+  }
+
+  const summary = document.createElement('div');
+  summary.className = 'row ' + (fail ? 'fail' : 'pass');
+  summary.style.fontWeight = '700';
+  summary.textContent = '结果：pass=' + pass + '  fail=' + fail;
+  out.appendChild(summary);
+
+  dump.textContent = '页面地址：' + location.href + '\n番号自检：' +
+    (T.extractCodeFromText('/subs/1827/JUR-958.zh-cn') || '(空)');
+})();
+</script>
+</body>
+</html>
