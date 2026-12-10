@@ -4,7 +4,7 @@
 // @author       lingyuncrystal
 // @license      MIT
 // @icon         data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAADhlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAQKADAAQAAAABAAAAQAAAAABlmWCKAAADf0lEQVR4Ae1bP28TMRR/tigTCxJqSReaioopUQUViAGmDkggtg5IXRDwHfgI/Q78W5AY2BADQycYEChFVcqCGjWwNKJCYmFqJJv37mLHvdylbprk7Dt78fn52X6/n599jnMPIKRyM8BOAJ9VqrVbTLB7krOb2G4JG58HYGdP0McEVOWhBPiLHe8yIT9LLt932jufsIzi45MNAXz+Uv0hcP4Uu7t8fJdOaLRAiI39X81XaI0YZtFQAi5U61dmgL9GpZVhnbhahy7Q6IJY/9Nu/siyMZOAykL9DjD2lgE7l9XYB7kE+Q+kXOv8bH5IszeVAALPGH+HDWbSGnko60op7qeRMEBA7Pas4fvMJyeJPKELciW5HHhCkcdr3m+3T2CKijShhA0LRzAfKdBu7+uGlwY6KSNs0RvNqDhjPLPeq84Q9R9nry7C7LXFvsDhp4OtPTj4tpduYfw6f4mV0TlBE3BxoXYbhZnveQJfe7Ka3qlj0h3YzCYAMdKBDg9LH8lsvQS4ZHcdwzExc+g0qzrXHkDH24FXgtJK5ORev9HNXEpz6KG0TG1S7ygfqWoCsLRk05h0CPz3Z5u26lPSW7UmAA3SWPUSwNnHHzblSCZWTUD+v+qmSX7/F6xBwDQNcGesQIA7c5GPJcED8uHdnVGDB7gzF/lYEjwgH97dGTV4gDtzkY8lwQPy4d2dUYMHuDMX+Vhi3ghZW0DXTwBuXZDGNllD0IojERBdkVvev+mRHH0o/R5g7QH0ZwPdt/uQyFbbZE8AXoVn/ttiO5qDeqVfAoEAB71yqiaV3gOsN8Fh0/Lg68aw6onVvblOH66dLpXeAwIBp3Mg/1vrTwLmq8tWn5b6DzlGsN/ejrCHJVCUGR0Vh+EB8nDUTvxr18eqCcANgD45L0UysZoHoV1EPzcuBsZ9OBrHocfARlijpD2Agg2UsOi5iVUTQJEWRQeu8JlYNQG9MJOWUipw3uphjSDqgxCV8EPiR/i98PMCg8cAGvEYQ2leKIxHCEAhr1SXv6DQyxAZBSorx92/0Wlv38B6oXT0EugJBMXYRGEmSqMgeRwwIdYRjgZP0JIEQBRRgTE2WNclhYIkDBaRa8loEcI2QAAJKbaGYmyK4AmEISteKJMARQLF2NC6obKPiWwnDGnBUgpPchNUcjMvb+CkyQI+M4oqocCKIoXOJjCGYukY+A/YWQJyZatFNgAAAABJRU5ErkJggg==
-// @version      0.4.1
+// @version      0.4.2
 // @updateURL    https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @description  视频没有中文字幕时，按番号自动从字幕库取简体中文 SRT，挂成 TextTrack；浏览器悬浮窗 / 画中画会自动显示（已在 iOS Alook 悬浮播放实测通过）
@@ -1017,6 +1017,7 @@
     // 面板取代了原先的菜单项：GM_registerMenuCommand 的菜单点一次必然关闭，
     // 一档一档点着调非常难用。面板常驻，支持拖动连续调、长按连发、改完立刻重挂。
     const PANEL_STYLE_ID = 'pip-zh-sub-panel-style';
+    const PANEL_POS_KEY = CACHE_PREFIX + 'panelPos';   // 记住面板被拖到哪儿，下次抬起就在原位
     const OFFSET_MIN = -30;
     const OFFSET_MAX = 30;
     const OFFSET_FINE_STEP = 0.1;
@@ -1035,8 +1036,15 @@
             'background:rgba(18,22,30,.96);color:#e8edf5;',
             'font:14px/1.5 -apple-system,"PingFang SC",sans-serif;',
             'box-shadow:0 10px 34px rgba(0,0,0,.5);border:1px solid rgba(120,140,170,.28);',
+            // 这行不能带 }：.pzsub-panel 的规则在下面 touch-action 那一行才闭合。
+            // 之前多写一个 } 导致后续每条规则全部错位、被解析器丢弃。
+            'will-change:left,top;',
             '-webkit-user-select:none;user-select:none;touch-action:manipulation}',
-            '.pzsub-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}',
+            '.pzsub-head{display:flex;align-items:center;gap:8px;margin-bottom:8px;',
+            // 把手：光标与触摸行为都表明「这里可以拖」
+            'cursor:grab;touch-action:none;padding:2px 0 6px;margin-top:-2px}',
+            '.pzsub-head:active{cursor:grabbing}',
+            '.pzsub-head::before{content:"⋮⋮";color:#5c6b82;font-size:13px;letter-spacing:-2px;flex:none}',
             '.pzsub-title{font-size:13px;color:#9fb0c9;flex:1}',
             '.pzsub-val{font-size:19px;font-weight:700;color:#6fe3a8;',
             'font-variant-numeric:tabular-nums;min-width:74px;text-align:right}',
@@ -1049,10 +1057,11 @@
             'font-family:inherit;cursor:pointer;-webkit-user-select:none;user-select:none}',
             '.pzsub-btns button:active{background:#243044}',
             '.pzsub-btns button[data-reset]{grid-column:span 2;color:#ffd479;border-color:#4a3f18}',
-            '.pzsub-btns button[data-reload]{grid-column:span 4;font-size:12.5px;padding:8px 4px;',
-            '.pzsub-btns button[data-reopen]{grid-column:span 4;font-size:12.5px;padding:8px 4px;',
-            'color:#7fb3ff;border-color:#2d4a72}',
-            'color:#9fd6ff;border-color:#2f4a6b}',
+            // 下面两条必须整行：缺了闭合大括号会让 CSS 解析器丢掉整条规则，
+            // 按钮就退回成单列窄条、文字被折成三行（v0.4.1 的实际故障）
+            '.pzsub-btns button[data-reload]{grid-column:1 / -1;font-size:12.5px;padding:8px 4px}',
+            '.pzsub-btns button[data-reopen]{grid-column:1 / -1;font-size:12.5px;padding:8px 4px;',
+            'color:#9fd6ff;border-color:#2f4a6b;background:#16202e}',
             '.pzsub-hint{margin-top:8px;font-size:11.5px;color:#7d8ba1;min-height:16px}',
         ].join('');
         (document.head || document.documentElement).appendChild(style);
@@ -1264,10 +1273,87 @@
         });
     }
 
+    /** 把面板钳制在视口内，避免拖到屏幕外找不回来 */
+    function clampPanelToViewport(panel) {
+        const rect = panel.getBoundingClientRect();
+        const maxLeft = Math.max(0, window.innerWidth - rect.width - 4);
+        const maxTop = Math.max(0, window.innerHeight - Math.min(rect.height, 120) - 4);
+        let left = Math.min(Math.max(0, rect.left), maxLeft);
+        let top = Math.min(Math.max(0, rect.top), maxTop);
+        panel.style.left = left + 'px';
+        panel.style.top = top + 'px';
+        panel.style.right = 'auto';
+        panel.style.bottom = 'auto';
+        return { left, top };
+    }
+
+    function applySavedPanelPosition(panel) {
+        const saved = gmGet(PANEL_POS_KEY, null);
+        if (!saved || typeof saved !== 'object') return;
+        const left = Number(saved.left);
+        const top = Number(saved.top);
+        if (!Number.isFinite(left) || !Number.isFinite(top)) return;
+        panel.style.left = left + 'px';
+        panel.style.top = top + 'px';
+        panel.style.right = 'auto';
+        panel.style.bottom = 'auto';
+    }
+
+    /**
+     * 拖动面板：只认顶部标题条作为把手，避免和拖动条、按钮抢事件。
+     * 用 pointer 事件统一处理鼠标与触摸；拖动期间 setPointerCapture，
+     * 手指移出把手也不会断。
+     */
+    function initPanelDrag(panel) {
+        const handle = panel.querySelector('.pzsub-head');
+        if (!handle || handle.dataset.dragBound === '1') return;
+        handle.dataset.dragBound = '1';
+
+        let dragging = false;
+        let offsetX = 0;
+        let offsetY = 0;
+
+        handle.addEventListener('pointerdown', (event) => {
+            // 点在关闭按钮上不要触发拖动
+            if (event.target.closest('button')) return;
+            const rect = panel.getBoundingClientRect();
+            dragging = true;
+            offsetX = event.clientX - rect.left;
+            offsetY = event.clientY - rect.top;
+            panel.style.right = 'auto';
+            panel.style.bottom = 'auto';
+            panel.style.left = rect.left + 'px';
+            panel.style.top = rect.top + 'px';
+            try { handle.setPointerCapture(event.pointerId); } catch (err) { /* 忽略 */ }
+            event.preventDefault();
+        });
+
+        handle.addEventListener('pointermove', (event) => {
+            if (!dragging) return;
+            const maxLeft = window.innerWidth - panel.getBoundingClientRect().width - 4;
+            const left = Math.min(Math.max(0, event.clientX - offsetX), Math.max(0, maxLeft));
+            const top = Math.min(Math.max(0, event.clientY - offsetY), window.innerHeight - 40);
+            panel.style.left = left + 'px';
+            panel.style.top = top + 'px';
+        });
+
+        const endDrag = (event) => {
+            if (!dragging) return;
+            dragging = false;
+            try { handle.releasePointerCapture(event.pointerId); } catch (err) { /* 忽略 */ }
+            const rect = panel.getBoundingClientRect();
+            gmSet(PANEL_POS_KEY, { left: Math.round(rect.left), top: Math.round(rect.top) });
+        };
+        handle.addEventListener('pointerup', endDrag);
+        handle.addEventListener('pointercancel', endDrag);
+    }
+
     function openOffsetPanel() {
         ensurePanelStyle();
         if (state.panelEl && document.body.contains(state.panelEl)) {
             state.panelEl.style.display = 'block';
+            // 屏幕尺寸可能变过（横竖屏切换），恢复后钳一次
+            if (state.panelEl.style.left) clampPanelToViewport(state.panelEl);
             state.plannedOffset = readOffset(state.lastCode || detectCode() || '');
             refreshPanel();
             return state.panelEl;
@@ -1315,6 +1401,8 @@
         panel.appendChild(hint);
         document.body.appendChild(panel);
         state.panelEl = panel;
+        applySavedPanelPosition(panel);
+        initPanelDrag(panel);
 
         // 打开时回填当前番号已保存的偏移，避免面板显示值和实际不一致
         state.plannedOffset = readOffset(state.lastCode || detectCode() || '');
@@ -1333,6 +1421,8 @@
             reloadSubtitleTrack();
         });
         head.querySelector('.pzsub-x').addEventListener('click', () => {
+            const rect = panel.getBoundingClientRect();
+            gmSet(PANEL_POS_KEY, { left: Math.round(rect.left), top: Math.round(rect.top) });
             panel.style.display = 'none';
         });
         bindPanelButtonRepeat(panel);
