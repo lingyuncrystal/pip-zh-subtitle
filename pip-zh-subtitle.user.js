@@ -4,7 +4,7 @@
 // @author       lingyuncrystal
 // @license      MIT
 // @icon         data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAADhlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAQKADAAQAAAABAAAAQAAAAABlmWCKAAADf0lEQVR4Ae1bP28TMRR/tigTCxJqSReaioopUQUViAGmDkggtg5IXRDwHfgI/Q78W5AY2BADQycYEChFVcqCGjWwNKJCYmFqJJv37mLHvdylbprk7Dt78fn52X6/n599jnMPIKRyM8BOAJ9VqrVbTLB7krOb2G4JG58HYGdP0McEVOWhBPiLHe8yIT9LLt932jufsIzi45MNAXz+Uv0hcP4Uu7t8fJdOaLRAiI39X81XaI0YZtFQAi5U61dmgL9GpZVhnbhahy7Q6IJY/9Nu/siyMZOAykL9DjD2lgE7l9XYB7kE+Q+kXOv8bH5IszeVAALPGH+HDWbSGnko60op7qeRMEBA7Pas4fvMJyeJPKELciW5HHhCkcdr3m+3T2CKijShhA0LRzAfKdBu7+uGlwY6KSNs0RvNqDhjPLPeq84Q9R9nry7C7LXFvsDhp4OtPTj4tpduYfw6f4mV0TlBE3BxoXYbhZnveQJfe7Ka3qlj0h3YzCYAMdKBDg9LH8lsvQS4ZHcdwzExc+g0qzrXHkDH24FXgtJK5ORev9HNXEpz6KG0TG1S7ygfqWoCsLRk05h0CPz3Z5u26lPSW7UmAA3SWPUSwNnHHzblSCZWTUD+v+qmSX7/F6xBwDQNcGesQIA7c5GPJcED8uHdnVGDB7gzF/lYEjwgH97dGTV4gDtzkY8lwQPy4d2dUYMHuDMX+Vhi3ghZW0DXTwBuXZDGNllD0IojERBdkVvev+mRHH0o/R5g7QH0ZwPdt/uQyFbbZE8AXoVn/ttiO5qDeqVfAoEAB71yqiaV3gOsN8Fh0/Lg68aw6onVvblOH66dLpXeAwIBp3Mg/1vrTwLmq8tWn5b6DzlGsN/ejrCHJVCUGR0Vh+EB8nDUTvxr18eqCcANgD45L0UysZoHoV1EPzcuBsZ9OBrHocfARlijpD2Agg2UsOi5iVUTQJEWRQeu8JlYNQG9MJOWUipw3uphjSDqgxCV8EPiR/i98PMCg8cAGvEYQ2leKIxHCEAhr1SXv6DQyxAZBSorx92/0Wlv38B6oXT0EugJBMXYRGEmSqMgeRwwIdYRjgZP0JIEQBRRgTE2WNclhYIkDBaRa8loEcI2QAAJKbaGYmyK4AmEISteKJMARQLF2NC6obKPiWwnDGnBUgpPchNUcjMvb+CkyQI+M4oqocCKIoXOJjCGYukY+A/YWQJyZatFNgAAAABJRU5ErkJggg==
-// @version      0.3.0
+// @version      0.3.1
 // @updateURL    https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @description  视频没有中文字幕时，按番号自动从字幕库取简体中文 SRT，挂成 TextTrack；浏览器悬浮窗 / 画中画会自动显示（已在 iOS Alook 悬浮播放实测通过）
@@ -1017,8 +1017,10 @@
         const style = document.createElement('style');
         style.id = PANEL_STYLE_ID;
         style.textContent = [
+            // 注入到别人页面上，不能假设对方有全局 box-sizing，这里自己声明
+            '.pzsub-panel,.pzsub-panel *{box-sizing:border-box}',
             '.pzsub-panel{position:fixed;right:12px;bottom:110px;z-index:2147483646;',
-            'width:min(88vw,320px);padding:12px 14px 10px;border-radius:14px;',
+            'width:min(88vw,320px);max-width:calc(100vw - 24px);padding:12px 14px 10px;border-radius:14px;',
             'background:rgba(18,22,30,.96);color:#e8edf5;',
             'font:14px/1.5 -apple-system,"PingFang SC",sans-serif;',
             'box-shadow:0 10px 34px rgba(0,0,0,.5);border:1px solid rgba(120,140,170,.28);',
