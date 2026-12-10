@@ -4,7 +4,7 @@
 // @author       lingyuncrystal
 // @license      MIT
 // @icon         data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAADhlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAQKADAAQAAAABAAAAQAAAAABlmWCKAAADf0lEQVR4Ae1bP28TMRR/tigTCxJqSReaioopUQUViAGmDkggtg5IXRDwHfgI/Q78W5AY2BADQycYEChFVcqCGjWwNKJCYmFqJJv37mLHvdylbprk7Dt78fn52X6/n599jnMPIKRyM8BOAJ9VqrVbTLB7krOb2G4JG58HYGdP0McEVOWhBPiLHe8yIT9LLt932jufsIzi45MNAXz+Uv0hcP4Uu7t8fJdOaLRAiI39X81XaI0YZtFQAi5U61dmgL9GpZVhnbhahy7Q6IJY/9Nu/siyMZOAykL9DjD2lgE7l9XYB7kE+Q+kXOv8bH5IszeVAALPGH+HDWbSGnko60op7qeRMEBA7Pas4fvMJyeJPKELciW5HHhCkcdr3m+3T2CKijShhA0LRzAfKdBu7+uGlwY6KSNs0RvNqDhjPLPeq84Q9R9nry7C7LXFvsDhp4OtPTj4tpduYfw6f4mV0TlBE3BxoXYbhZnveQJfe7Ka3qlj0h3YzCYAMdKBDg9LH8lsvQS4ZHcdwzExc+g0qzrXHkDH24FXgtJK5ORev9HNXEpz6KG0TG1S7ygfqWoCsLRk05h0CPz3Z5u26lPSW7UmAA3SWPUSwNnHHzblSCZWTUD+v+qmSX7/F6xBwDQNcGesQIA7c5GPJcED8uHdnVGDB7gzF/lYEjwgH97dGTV4gDtzkY8lwQPy4d2dUYMHuDMX+Vhi3ghZW0DXTwBuXZDGNllD0IojERBdkVvev+mRHH0o/R5g7QH0ZwPdt/uQyFbbZE8AXoVn/ttiO5qDeqVfAoEAB71yqiaV3gOsN8Fh0/Lg68aw6onVvblOH66dLpXeAwIBp3Mg/1vrTwLmq8tWn5b6DzlGsN/ejrCHJVCUGR0Vh+EB8nDUTvxr18eqCcANgD45L0UysZoHoV1EPzcuBsZ9OBrHocfARlijpD2Agg2UsOi5iVUTQJEWRQeu8JlYNQG9MJOWUipw3uphjSDqgxCV8EPiR/i98PMCg8cAGvEYQ2leKIxHCEAhr1SXv6DQyxAZBSorx92/0Wlv38B6oXT0EugJBMXYRGEmSqMgeRwwIdYRjgZP0JIEQBRRgTE2WNclhYIkDBaRa8loEcI2QAAJKbaGYmyK4AmEISteKJMARQLF2NC6obKPiWwnDGnBUgpPchNUcjMvb+CkyQI+M4oqocCKIoXOJjCGYukY+A/YWQJyZatFNgAAAABJRU5ErkJggg==
-// @version      0.2.1
+// @version      0.3.0
 // @updateURL    https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @description  视频没有中文字幕时，按番号自动从字幕库取简体中文 SRT，挂成 TextTrack；浏览器悬浮窗 / 画中画会自动显示（已在 iOS Alook 悬浮播放实测通过）
@@ -75,6 +75,10 @@
         lastSrt: null,
         lastVideo: null,
         lastOffset: null,
+        lastCues: null,      // 缓存的解析结果，拖动调节时不重复解析同一份 SRT
+        plannedOffset: 0,    // 面板上正在显示、尚未落到轨上的偏移值
+        liveTimer: 0,        // 实时应用的防抖定时器
+        panelEl: null,       // 常驻调节面板
     };
 
     /* ===== 模块 1：通用工具 ===== */
@@ -845,6 +849,7 @@
                 writeCache(code, srt);
             }
             const cues = parseSrt(srt);
+            state.lastCues = cues;
             if (!cues.length) {
                 toast('字幕解析为空，格式可能不受支持');
                 return false;
@@ -972,9 +977,7 @@
             clearCache(code);
             toast('已清除 ' + code + ' 的缓存');
         });
-        GM_registerMenuCommand('字幕延迟 +0.5 秒（字幕推后）', () => adjustOffset(OFFSET_STEP));
-        GM_registerMenuCommand('字幕延迟 -0.5 秒（字幕提前）', () => adjustOffset(-OFFSET_STEP));
-        GM_registerMenuCommand('重置字幕延迟', () => adjustOffset(null));
+        GM_registerMenuCommand('打开字幕延迟调节面板', openOffsetPanel);
         GM_registerMenuCommand('在本站常驻启用 / 取消', toggleHostWhitelist);
         GM_registerMenuCommand('显示诊断信息', () => {
             const video = pickMainVideo();
@@ -998,38 +1001,214 @@
         });
     }
 
+    /* ===== 模块 11：字幕延迟调节面板 ===== */
+
+    // 面板取代了原先的菜单项：GM_registerMenuCommand 的菜单点一次必然关闭，
+    // 一档一档点着调非常难用。面板常驻，支持拖动连续调、长按连发、改完立刻重挂。
+    const PANEL_STYLE_ID = 'pip-zh-sub-panel-style';
+    const OFFSET_MIN = -30;
+    const OFFSET_MAX = 30;
+    const OFFSET_FINE_STEP = 0.1;
+    const LONG_PRESS_INTERVAL_MS = 130;   // 长按连发的间隔
+    const LIVE_APPLY_DEBOUNCE_MS = 160;   // 拖动过程中合并重挂，避免每 0.1 秒重建一次轨
+
+    function ensurePanelStyle() {
+        if (document.getElementById(PANEL_STYLE_ID)) return;
+        const style = document.createElement('style');
+        style.id = PANEL_STYLE_ID;
+        style.textContent = [
+            '.pzsub-panel{position:fixed;right:12px;bottom:110px;z-index:2147483646;',
+            'width:min(88vw,320px);padding:12px 14px 10px;border-radius:14px;',
+            'background:rgba(18,22,30,.96);color:#e8edf5;',
+            'font:14px/1.5 -apple-system,"PingFang SC",sans-serif;',
+            'box-shadow:0 10px 34px rgba(0,0,0,.5);border:1px solid rgba(120,140,170,.28);',
+            '-webkit-user-select:none;user-select:none;touch-action:manipulation}',
+            '.pzsub-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}',
+            '.pzsub-title{font-size:13px;color:#9fb0c9;flex:1}',
+            '.pzsub-val{font-size:19px;font-weight:700;color:#6fe3a8;',
+            'font-variant-numeric:tabular-nums;min-width:74px;text-align:right}',
+            '.pzsub-x{appearance:none;border:0;background:transparent;color:#8a99b0;',
+            'font-size:20px;line-height:1;padding:0 2px;cursor:pointer}',
+            '.pzsub-range{width:100%;margin:2px 0 10px;accent-color:#6fe3a8}',
+            '.pzsub-btns{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}',
+            '.pzsub-btns button{appearance:none;border:1px solid #33415a;border-radius:9px;',
+            'background:#1a2230;color:#e8edf5;padding:9px 0;font-size:14px;font-weight:600;',
+            'font-family:inherit;cursor:pointer;-webkit-user-select:none;user-select:none}',
+            '.pzsub-btns button:active{background:#243044}',
+            '.pzsub-btns button[data-reset]{grid-column:span 2;color:#ffd479;border-color:#4a3f18}',
+            '.pzsub-hint{margin-top:8px;font-size:11.5px;color:#7d8ba1;min-height:16px}',
+        ].join('');
+        (document.head || document.documentElement).appendChild(style);
+    }
+
+    function clampOffset(value) {
+        const num = Number(value);
+        if (!Number.isFinite(num)) return 0;
+        return Math.min(OFFSET_MAX, Math.max(OFFSET_MIN, Math.round(num * 10) / 10));
+    }
+
+    function refreshPanel() {
+        const panel = state.panelEl;
+        if (!panel) return;
+        const value = clampOffset(state.plannedOffset);
+        const valueEl = panel.querySelector('.pzsub-val');
+        const rangeEl = panel.querySelector('.pzsub-range');
+        if (valueEl) valueEl.textContent = (value > 0 ? '+' : '') + value.toFixed(1) + 's';
+        if (rangeEl && document.activeElement !== rangeEl) rangeEl.value = String(value);
+    }
+
+    function setPanelHint(text) {
+        const hint = state.panelEl && state.panelEl.querySelector('.pzsub-hint');
+        if (hint) hint.textContent = text;
+    }
+
     /**
-     * 调整当前番号的时间轴偏移并立刻重新注入。
-     * delta 传 null 表示清零；偏移按番号持久化，刷新或换集后仍生效。
-     * 复用 state.lastSrt，所以调延迟不会重新联网下载字幕。
+     * 面板上改动后走这里：先更新显示，再防抖落盘到轨道。
+     * 拖动条会连续触发 input，防抖把中间的几十次合并成一两次真正重挂。
      */
-    async function adjustOffset(delta) {
+    function queueLiveOffset(seconds) {
+        state.plannedOffset = clampOffset(seconds);
+        refreshPanel();
+        clearTimeout(state.liveTimer);
+        state.liveTimer = setTimeout(() => { applyLiveOffset(); }, LIVE_APPLY_DEBOUNCE_MS);
+    }
+
+    /**
+     * 把当前面板值应用到正在播放的视频上。
+     *
+     * 三个要点：
+     * 1) 复用 state.lastCues，不重新解析、更不重新下载；
+     * 2) 重挂轨道前后记录播放状态，若被暂停则恢复，避免「一调就停」；
+     * 3) 越界由 injectSubtitle 统一回退，这里只把实际生效值持久化。
+     */
+    async function applyLiveOffset() {
         const code = state.lastCode || detectCode();
-        if (!code) { toast('没识别到番号'); return; }
         const video = state.lastVideo || pickMainVideo();
-        if (!video) { toast('当前页面没有找到视频'); return; }
+        const wanted = clampOffset(state.plannedOffset);
 
-        const current = readOffset(code);
-        const wanted = delta === null ? 0 : Math.round((current + delta) * 10) / 10;
-
-        if (!state.lastSrt) {
+        if (!code) {
+            setPanelHint('未识别到番号：先让字幕挂载成功再调');
+            return;
+        }
+        if (!state.lastSrt || !video) {
             state.lastOffset = writeOffset(code, wanted);
-            toast(code + ' 的延迟已设为 ' + formatOffset(state.lastOffset) + '（本番号字幕尚未挂载）', 3600);
+            setPanelHint('已记录 ' + formatOffset(wanted) + '，字幕挂载后自动生效');
             return;
         }
-        const cues = parseSrt(state.lastSrt);
+
+        const cues = (state.lastCues && state.lastCues.length) ? state.lastCues : parseSrt(state.lastSrt);
+        const wasPaused = video.paused;
+        const beforeTime = video.currentTime;
+
+        setPanelHint('正在应用…');
         const result = await injectSubtitle(video, state.lastSrt, cues, wanted);
-        // 以实际生效的偏移为准：越界被回退时这里会拿到 0，避免存下一个用不了的值
         state.lastOffset = writeOffset(code, result.offset || 0);
+
+        // 重挂轨道理论上不动播放位置，这里只做兜底：被意外暂停就恢复
+        if (!wasPaused && video.paused) {
+            try { await video.play(); } catch (err) { log('恢复播放失败', err); }
+        }
+        if (Math.abs(video.currentTime - beforeTime) > 2 && !wasPaused) {
+            try { video.currentTime = beforeTime; } catch (err) { /* 忽略 */ }
+        }
+
         if (result.channel === 'none') {
-            toast('延迟调整后重新注入失败，已恢复 ' + formatOffset(state.lastOffset), 4000);
+            setPanelHint('重新挂载失败，已回退到 ' + formatOffset(state.lastOffset));
             return;
         }
-        const clamped = wanted !== (result.offset || 0)
-            ? '［原定 ' + formatOffset(wanted) + ' 会使字幕全部越出片长，已退回］'
-            : '';
-        toast('延迟 ' + formatOffset(state.lastOffset) + clamped + '　已重新注入 ' +
-              result.count + ' 条', clamped ? 5200 : 3600);
+        const clamped = wanted !== (result.offset || 0);
+        state.plannedOffset = result.offset || 0;
+        refreshPanel();
+        setPanelHint(clamped
+            ? '这个偏移会让字幕全部越出片长，已退回 ' + formatOffset(state.lastOffset)
+            : '已生效 ' + formatOffset(state.lastOffset) + '（' + result.count + ' 条）');
+    }
+
+    function bindPanelButtonRepeat(panel) {
+        let repeatTimer = 0;
+        const stopRepeat = () => { clearInterval(repeatTimer); repeatTimer = 0; };
+        panel.querySelectorAll('.pzsub-btns button[data-delta]').forEach((button) => {
+            const delta = Number(button.getAttribute('data-delta'));
+            const step = () => queueLiveOffset(state.plannedOffset + delta);
+            button.addEventListener('pointerdown', (event) => {
+                event.preventDefault();
+                step();
+                stopRepeat();
+                // 长按连发：按住不放就持续调整，不必反复点
+                repeatTimer = setInterval(step, LONG_PRESS_INTERVAL_MS);
+            });
+            ['pointerup', 'pointerleave', 'pointercancel'].forEach((name) => {
+                button.addEventListener(name, stopRepeat);
+            });
+        });
+    }
+
+    function openOffsetPanel() {
+        ensurePanelStyle();
+        if (state.panelEl && document.body.contains(state.panelEl)) {
+            state.panelEl.style.display = 'block';
+            state.plannedOffset = readOffset(state.lastCode || detectCode() || '');
+            refreshPanel();
+            return state.panelEl;
+        }
+
+        const panel = document.createElement('div');
+        panel.className = 'pzsub-panel';
+        panel.setAttribute('data-pip-zh-sub', 'panel');
+
+        const head = document.createElement('div');
+        head.className = 'pzsub-head';
+        head.innerHTML = '<span class="pzsub-title">字幕延迟</span>' +
+            '<span class="pzsub-val">0.0s</span>' +
+            '<button class="pzsub-x" title="关闭">×</button>';
+
+        const range = document.createElement('input');
+        range.type = 'range';
+        range.className = 'pzsub-range';
+        range.min = String(OFFSET_MIN);
+        range.max = String(OFFSET_MAX);
+        range.step = String(OFFSET_FINE_STEP);
+        range.value = '0';
+
+        const btns = document.createElement('div');
+        btns.className = 'pzsub-btns';
+        btns.innerHTML = [
+            '<button data-delta="-1">-1</button>',
+            '<button data-delta="-0.5">-0.5</button>',
+            '<button data-delta="-0.1">-0.1</button>',
+            '<button data-delta="0.1">+0.1</button>',
+            '<button data-delta="0.5">+0.5</button>',
+            '<button data-delta="1">+1</button>',
+            '<button data-reset>重置</button>',
+        ].join('');
+
+        const hint = document.createElement('div');
+        hint.className = 'pzsub-hint';
+        hint.textContent = '拖动或长按微调，改完立刻生效';
+
+        panel.appendChild(head);
+        panel.appendChild(range);
+        panel.appendChild(btns);
+        panel.appendChild(hint);
+        document.body.appendChild(panel);
+        state.panelEl = panel;
+
+        // 打开时回填当前番号已保存的偏移，避免面板显示值和实际不一致
+        state.plannedOffset = readOffset(state.lastCode || detectCode() || '');
+        refreshPanel();
+
+        range.addEventListener('input', () => {
+            queueLiveOffset(Number(range.value));
+        });
+        btns.querySelector('button[data-reset]').addEventListener('click', () => {
+            queueLiveOffset(0);
+        });
+        head.querySelector('.pzsub-x').addEventListener('click', () => {
+            panel.style.display = 'none';
+        });
+        bindPanelButtonRepeat(panel);
+
+        return panel;
     }
 
     function shouldActivate() {
