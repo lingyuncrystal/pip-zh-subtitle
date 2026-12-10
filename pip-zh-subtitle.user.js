@@ -4,7 +4,7 @@
 // @author       lingyuncrystal
 // @license      MIT
 // @icon         data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAADhlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAQKADAAQAAAABAAAAQAAAAABlmWCKAAADf0lEQVR4Ae1bP28TMRR/tigTCxJqSReaioopUQUViAGmDkggtg5IXRDwHfgI/Q78W5AY2BADQycYEChFVcqCGjWwNKJCYmFqJJv37mLHvdylbprk7Dt78fn52X6/n599jnMPIKRyM8BOAJ9VqrVbTLB7krOb2G4JG58HYGdP0McEVOWhBPiLHe8yIT9LLt932jufsIzi45MNAXz+Uv0hcP4Uu7t8fJdOaLRAiI39X81XaI0YZtFQAi5U61dmgL9GpZVhnbhahy7Q6IJY/9Nu/siyMZOAykL9DjD2lgE7l9XYB7kE+Q+kXOv8bH5IszeVAALPGH+HDWbSGnko60op7qeRMEBA7Pas4fvMJyeJPKELciW5HHhCkcdr3m+3T2CKijShhA0LRzAfKdBu7+uGlwY6KSNs0RvNqDhjPLPeq84Q9R9nry7C7LXFvsDhp4OtPTj4tpduYfw6f4mV0TlBE3BxoXYbhZnveQJfe7Ka3qlj0h3YzCYAMdKBDg9LH8lsvQS4ZHcdwzExc+g0qzrXHkDH24FXgtJK5ORev9HNXEpz6KG0TG1S7ygfqWoCsLRk05h0CPz3Z5u26lPSW7UmAA3SWPUSwNnHHzblSCZWTUD+v+qmSX7/F6xBwDQNcGesQIA7c5GPJcED8uHdnVGDB7gzF/lYEjwgH97dGTV4gDtzkY8lwQPy4d2dUYMHuDMX+Vhi3ghZW0DXTwBuXZDGNllD0IojERBdkVvev+mRHH0o/R5g7QH0ZwPdt/uQyFbbZE8AXoVn/ttiO5qDeqVfAoEAB71yqiaV3gOsN8Fh0/Lg68aw6onVvblOH66dLpXeAwIBp3Mg/1vrTwLmq8tWn5b6DzlGsN/ejrCHJVCUGR0Vh+EB8nDUTvxr18eqCcANgD45L0UysZoHoV1EPzcuBsZ9OBrHocfARlijpD2Agg2UsOi5iVUTQJEWRQeu8JlYNQG9MJOWUipw3uphjSDqgxCV8EPiR/i98PMCg8cAGvEYQ2leKIxHCEAhr1SXv6DQyxAZBSorx92/0Wlv38B6oXT0EugJBMXYRGEmSqMgeRwwIdYRjgZP0JIEQBRRgTE2WNclhYIkDBaRa8loEcI2QAAJKbaGYmyK4AmEISteKJMARQLF2NC6obKPiWwnDGnBUgpPchNUcjMvb+CkyQI+M4oqocCKIoXOJjCGYukY+A/YWQJyZatFNgAAAABJRU5ErkJggg==
-// @version      0.3.3
+// @version      0.4.0
 // @updateURL    https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @description  视频没有中文字幕时，按番号自动从字幕库取简体中文 SRT，挂成 TextTrack；浏览器悬浮窗 / 画中画会自动显示（已在 iOS Alook 悬浮播放实测通过）
@@ -1050,10 +1050,50 @@
             '.pzsub-btns button:active{background:#243044}',
             '.pzsub-btns button[data-reset]{grid-column:span 2;color:#ffd479;border-color:#4a3f18}',
             '.pzsub-btns button[data-reload]{grid-column:span 4;font-size:12.5px;padding:8px 4px;',
+            '.pzsub-btns button[data-reopen]{grid-column:span 4;font-size:12.5px;padding:8px 4px;',
+            'color:#7fb3ff;border-color:#2d4a72}',
             'color:#9fd6ff;border-color:#2f4a6b}',
             '.pzsub-hint{margin-top:8px;font-size:11.5px;color:#7d8ba1;min-height:16px}',
         ].join('');
         (document.head || document.documentElement).appendChild(style);
+    }
+
+    /**
+     * 能否判断当前处于系统级小窗（PiP）。
+     *
+     * Alook 的悬浮窗若是系统 PiP，document.pictureInPictureElement 会指向我们的 video；
+     * 若是它自绘的原生浮层则检测不到。检测不到时不能当成「没开小窗」，
+     * 只能把提示写成两种可能都成立的说法——宁可含糊，也不要给错信息。
+     */
+    function isPipActive(video) {
+        try {
+            if (document.pictureInPictureElement) return document.pictureInPictureElement === video;
+            if (document.pictureInPictureEnabled === false) return false;
+            return Boolean(video && video.webkitPresentationMode === 'picture-in-picture');
+        } catch (err) {
+            return false;
+        }
+    }
+
+    /** 关闭系统小窗，让用户点一次悬浮即可以新偏移重新弹出 */
+    async function closePipForReload() {
+        const video = state.lastVideo || pickMainVideo();
+        if (!isPipActive(video)) {
+            setPanelHint('没检测到系统小窗：手动重新点悬浮播放即可');
+            return;
+        }
+        try {
+            if (document.exitPictureInPicture) {
+                await document.exitPictureInPicture();
+            } else if (video && video.webkitSetPresentationMode) {
+                video.webkitSetPresentationMode('inline');
+            }
+            setPanelHint('已关闭小窗：现在重新点悬浮播放，字幕就是最新偏移');
+        } catch (err) {
+            log('关闭小窗失败', err);
+            setPanelHint('无法自动关闭小窗，请手动重新点悬浮播放');
+        }
+        refreshPanel();
     }
 
     function clampOffset(value) {
@@ -1070,6 +1110,11 @@
         const rangeEl = panel.querySelector('.pzsub-range');
         if (valueEl) valueEl.textContent = (value > 0 ? '+' : '') + value.toFixed(1) + 's';
         if (rangeEl && document.activeElement !== rangeEl) rangeEl.value = String(value);
+        // 检测到系统小窗时才露出「重开小窗」按钮，避免多余入口让人困惑
+        const reopenBtn = panel.querySelector('button[data-reopen]');
+        if (reopenBtn) {
+            reopenBtn.style.display = isPipActive(state.lastVideo || pickMainVideo()) ? 'block' : 'none';
+        }
     }
 
     function setPanelHint(text) {
@@ -1135,9 +1180,15 @@
         state.plannedOffset = result.offset || 0;
         refreshPanel();
         nudgeSeek(video);
-        setPanelHint(clamped
-            ? '这个偏移会让字幕全部越出片长，已退回 ' + formatOffset(state.lastOffset)
-            : '已生效 ' + formatOffset(state.lastOffset) + '（' + result.count + ' 条）；小窗没变就点「重载字幕轨」');
+        const pipOn = isPipActive(video);
+        if (clamped) {
+            setPanelHint('这个偏移会让字幕全部越出片长，已退回 ' + formatOffset(state.lastOffset));
+        } else if (pipOn) {
+            setPanelHint('已写入页面字幕轨（' + result.count + ' 条），但小窗不会自己更新——' +
+                '点下方「关闭小窗」再重新悬浮即可');
+        } else {
+            setPanelHint('已生效 ' + formatOffset(state.lastOffset) + '（' + result.count + ' 条）；小窗需重新唤起才同步');
+        }
     }
 
     /**
@@ -1246,12 +1297,13 @@
             '<button data-delta="0.5">+0.5</button>',
             '<button data-delta="1">+1</button>',
             '<button data-reset>重置</button>',
-            '<button data-reload>重载字幕轨（小窗没更新时点这里）</button>',
+            '<button data-reload>页面内立即重载字幕轨</button>',
+            '<button data-reopen style="display:none">关闭小窗（重开即用新偏移）</button>',
         ].join('');
 
         const hint = document.createElement('div');
         hint.className = 'pzsub-hint';
-        hint.textContent = '拖动或长按微调，改完立刻生效；小窗没变就点「重载字幕轨」';
+        hint.textContent = '拖动或长按微调；页面内播放立即生效，小窗需重新唤起才同步';
 
         panel.appendChild(head);
         panel.appendChild(range);
@@ -1269,6 +1321,9 @@
         });
         btns.querySelector('button[data-reset]').addEventListener('click', () => {
             queueLiveOffset(0);
+        });
+        btns.querySelector('button[data-reopen]').addEventListener('click', () => {
+            closePipForReload();
         });
         btns.querySelector('button[data-reload]').addEventListener('click', () => {
             reloadSubtitleTrack();
