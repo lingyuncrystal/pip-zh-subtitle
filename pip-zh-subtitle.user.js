@@ -4,7 +4,7 @@
 // @author       lingyuncrystal
 // @license      MIT
 // @icon         data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAADhlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAQKADAAQAAAABAAAAQAAAAABlmWCKAAADf0lEQVR4Ae1bP28TMRR/tigTCxJqSReaioopUQUViAGmDkggtg5IXRDwHfgI/Q78W5AY2BADQycYEChFVcqCGjWwNKJCYmFqJJv37mLHvdylbprk7Dt78fn52X6/n599jnMPIKRyM8BOAJ9VqrVbTLB7krOb2G4JG58HYGdP0McEVOWhBPiLHe8yIT9LLt932jufsIzi45MNAXz+Uv0hcP4Uu7t8fJdOaLRAiI39X81XaI0YZtFQAi5U61dmgL9GpZVhnbhahy7Q6IJY/9Nu/siyMZOAykL9DjD2lgE7l9XYB7kE+Q+kXOv8bH5IszeVAALPGH+HDWbSGnko60op7qeRMEBA7Pas4fvMJyeJPKELciW5HHhCkcdr3m+3T2CKijShhA0LRzAfKdBu7+uGlwY6KSNs0RvNqDhjPLPeq84Q9R9nry7C7LXFvsDhp4OtPTj4tpduYfw6f4mV0TlBE3BxoXYbhZnveQJfe7Ka3qlj0h3YzCYAMdKBDg9LH8lsvQS4ZHcdwzExc+g0qzrXHkDH24FXgtJK5ORev9HNXEpz6KG0TG1S7ygfqWoCsLRk05h0CPz3Z5u26lPSW7UmAA3SWPUSwNnHHzblSCZWTUD+v+qmSX7/F6xBwDQNcGesQIA7c5GPJcED8uHdnVGDB7gzF/lYEjwgH97dGTV4gDtzkY8lwQPy4d2dUYMHuDMX+Vhi3ghZW0DXTwBuXZDGNllD0IojERBdkVvev+mRHH0o/R5g7QH0ZwPdt/uQyFbbZE8AXoVn/ttiO5qDeqVfAoEAB71yqiaV3gOsN8Fh0/Lg68aw6onVvblOH66dLpXeAwIBp3Mg/1vrTwLmq8tWn5b6DzlGsN/ejrCHJVCUGR0Vh+EB8nDUTvxr18eqCcANgD45L0UysZoHoV1EPzcuBsZ9OBrHocfARlijpD2Agg2UsOi5iVUTQJEWRQeu8JlYNQG9MJOWUipw3uphjSDqgxCV8EPiR/i98PMCg8cAGvEYQ2leKIxHCEAhr1SXv6DQyxAZBSorx92/0Wlv38B6oXT0EugJBMXYRGEmSqMgeRwwIdYRjgZP0JIEQBRRgTE2WNclhYIkDBaRa8loEcI2QAAJKbaGYmyK4AmEISteKJMARQLF2NC6obKPiWwnDGnBUgpPchNUcjMvb+CkyQI+M4oqocCKIoXOJjCGYukY+A/YWQJyZatFNgAAAABJRU5ErkJggg==
-// @version      0.3.1
+// @version      0.3.2
 // @updateURL    https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @description  视频没有中文字幕时，按番号自动从字幕库取简体中文 SRT，挂成 TextTrack；浏览器悬浮窗 / 画中画会自动显示（已在 iOS Alook 悬浮播放实测通过）
@@ -622,7 +622,9 @@
                 if (!ok) {
                     cleanup();
                     try {
-                        if (ownElement) ownElement.remove();
+                        // 复用中的元素不删：删掉会把原生播放器正挂着的轨一起带走，
+                        // 反而让它彻底没字幕。保留元素，交给降级通道补 cue。
+                        if (ownElement && !ownElement.isConnected) ownElement.remove();
                         if (ownTrack) state.injectedTracks.delete(ownTrack);
                     } catch (err) { /* 忽略 */ }
                 }
@@ -651,18 +653,27 @@
             };
 
             try {
-                removeOwnTracks(video);
+                // 复用同一个 <track> 元素，只换 src，而不是删掉重建。
+                //
+                // 原因：iOS Alook 的悬浮播放器弹出时会按 <track src> 自己读取字幕，
+                // 之后不再回看页面。删元素重建等于换了一个对象，原生层完全看不到；
+                // 保持元素不变、只更新 src，原生层才有机会感知到「同一轨的新内容」
+                // 而热重载（是否真的热重载取决于它的实现，需真机确认）。
                 blobUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt' }));
 
-                const el = document.createElement('track');
-                el.setAttribute(OWN_TRACK_ATTR, '1');
-                el.kind = 'subtitles';
-                el.label = TRACK_LABEL;
-                el.srclang = TRACK_LANG;
+                let el = video.querySelector('track[' + OWN_TRACK_ATTR + ']');
+                const reusing = Boolean(el);
+                if (!el) {
+                    el = document.createElement('track');
+                    el.setAttribute(OWN_TRACK_ATTR, '1');
+                    el.kind = 'subtitles';
+                    el.label = TRACK_LABEL;
+                    el.srclang = TRACK_LANG;
+                }
                 el.src = blobUrl;
 
                 ownElement = el;
-                video.appendChild(el);
+                if (!reusing) video.appendChild(el);
 
                 // 插入后立刻登记：textTracks 里此时已经有它了，不能被自己误判成站点字幕
                 try {
