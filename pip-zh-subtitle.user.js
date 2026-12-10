@@ -4,7 +4,7 @@
 // @author       lingyuncrystal
 // @license      MIT
 // @icon         data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAADhlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAQKADAAQAAAABAAAAQAAAAABlmWCKAAADf0lEQVR4Ae1bP28TMRR/tigTCxJqSReaioopUQUViAGmDkggtg5IXRDwHfgI/Q78W5AY2BADQycYEChFVcqCGjWwNKJCYmFqJJv37mLHvdylbprk7Dt78fn52X6/n599jnMPIKRyM8BOAJ9VqrVbTLB7krOb2G4JG58HYGdP0McEVOWhBPiLHe8yIT9LLt932jufsIzi45MNAXz+Uv0hcP4Uu7t8fJdOaLRAiI39X81XaI0YZtFQAi5U61dmgL9GpZVhnbhahy7Q6IJY/9Nu/siyMZOAykL9DjD2lgE7l9XYB7kE+Q+kXOv8bH5IszeVAALPGH+HDWbSGnko60op7qeRMEBA7Pas4fvMJyeJPKELciW5HHhCkcdr3m+3T2CKijShhA0LRzAfKdBu7+uGlwY6KSNs0RvNqDhjPLPeq84Q9R9nry7C7LXFvsDhp4OtPTj4tpduYfw6f4mV0TlBE3BxoXYbhZnveQJfe7Ka3qlj0h3YzCYAMdKBDg9LH8lsvQS4ZHcdwzExc+g0qzrXHkDH24FXgtJK5ORev9HNXEpz6KG0TG1S7ygfqWoCsLRk05h0CPz3Z5u26lPSW7UmAA3SWPUSwNnHHzblSCZWTUD+v+qmSX7/F6xBwDQNcGesQIA7c5GPJcED8uHdnVGDB7gzF/lYEjwgH97dGTV4gDtzkY8lwQPy4d2dUYMHuDMX+Vhi3ghZW0DXTwBuXZDGNllD0IojERBdkVvev+mRHH0o/R5g7QH0ZwPdt/uQyFbbZE8AXoVn/ttiO5qDeqVfAoEAB71yqiaV3gOsN8Fh0/Lg68aw6onVvblOH66dLpXeAwIBp3Mg/1vrTwLmq8tWn5b6DzlGsN/ejrCHJVCUGR0Vh+EB8nDUTvxr18eqCcANgD45L0UysZoHoV1EPzcuBsZ9OBrHocfARlijpD2Agg2UsOi5iVUTQJEWRQeu8JlYNQG9MJOWUipw3uphjSDqgxCV8EPiR/i98PMCg8cAGvEYQ2leKIxHCEAhr1SXv6DQyxAZBSorx92/0Wlv38B6oXT0EugJBMXYRGEmSqMgeRwwIdYRjgZP0JIEQBRRgTE2WNclhYIkDBaRa8loEcI2QAAJKbaGYmyK4AmEISteKJMARQLF2NC6obKPiWwnDGnBUgpPchNUcjMvb+CkyQI+M4oqocCKIoXOJjCGYukY+A/YWQJyZatFNgAAAABJRU5ErkJggg==
-// @version      0.4.2
+// @version      0.4.3
 // @updateURL    https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @description  视频没有中文字幕时，按番号自动从字幕库取简体中文 SRT，挂成 TextTrack；浏览器悬浮窗 / 画中画会自动显示（已在 iOS Alook 悬浮播放实测通过）
@@ -1304,55 +1304,95 @@
      * 用 pointer 事件统一处理鼠标与触摸；拖动期间 setPointerCapture，
      * 手指移出把手也不会断。
      */
+    // 拖动状态放在模块级：document 上的监听器只绑一次，避免 SPA 反复重建面板时累积泄漏
+    const dragState = { active: false, grabX: 0, grabY: 0 };
+    let isDocDragBound = false;
+
+    function beginPanelDrag(clientX, clientY) {
+        const panel = state.panelEl;
+        if (!panel) return;
+        const rect = panel.getBoundingClientRect();
+        dragState.active = true;
+        dragState.grabX = clientX - rect.left;
+        dragState.grabY = clientY - rect.top;
+        // 首次拖动时把 right/bottom 定位换成 left/top，之后都用绝对坐标
+        panel.style.right = 'auto';
+        panel.style.bottom = 'auto';
+        panel.style.left = rect.left + 'px';
+        panel.style.top = rect.top + 'px';
+    }
+
+    function movePanelDrag(clientX, clientY) {
+        const panel = state.panelEl;
+        if (!dragState.active || !panel) return;
+        const width = panel.getBoundingClientRect().width || 280;
+        const maxLeft = Math.max(0, window.innerWidth - width - 4);
+        const maxTop = Math.max(0, window.innerHeight - 48);
+        panel.style.left = Math.min(Math.max(0, clientX - dragState.grabX), maxLeft) + 'px';
+        panel.style.top = Math.min(Math.max(0, clientY - dragState.grabY), maxTop) + 'px';
+    }
+
+    function endPanelDrag() {
+        if (!dragState.active) return;
+        dragState.active = false;
+        const panel = state.panelEl;
+        if (!panel) return;
+        const rect = panel.getBoundingClientRect();
+        gmSet(PANEL_POS_KEY, { left: Math.round(rect.left), top: Math.round(rect.top) });
+    }
+
+    /**
+     * 不用 pointer 事件 + setPointerCapture：iOS WKWebView 上 capture 可能失败，
+     * 失败后 pointermove 不再派发给把手，表现为「拖一下就断」甚至完全拖不动
+     * （真机上「关闭再打开后不能拖」即由此引起）。touch/mouse 双通道最稳。
+     */
+    function bindDocumentDragOnce() {
+        if (isDocDragBound) return;
+        isDocDragBound = true;
+
+        // 必须挂在 document：手指移出把手后 touchmove 只会在 document 上继续派发
+        document.addEventListener('touchmove', (event) => {
+            if (!dragState.active) return;
+            const touch = event.touches && event.touches[0];
+            if (!touch) return;
+            movePanelDrag(touch.clientX, touch.clientY);
+            if (event.cancelable) event.preventDefault();   // 阻止页面跟着滚动
+        }, { passive: false });
+        document.addEventListener('touchend', endPanelDrag, { passive: true });
+        document.addEventListener('touchcancel', endPanelDrag, { passive: true });
+        document.addEventListener('mousemove', (event) => {
+            if (dragState.active) movePanelDrag(event.clientX, event.clientY);
+        });
+        document.addEventListener('mouseup', endPanelDrag);
+    }
+
     function initPanelDrag(panel) {
         const handle = panel.querySelector('.pzsub-head');
         if (!handle || handle.dataset.dragBound === '1') return;
         handle.dataset.dragBound = '1';
+        bindDocumentDragOnce();
 
-        let dragging = false;
-        let offsetX = 0;
-        let offsetY = 0;
+        const isOnButton = (node) => Boolean(node && node.closest && node.closest('button'));
 
-        handle.addEventListener('pointerdown', (event) => {
-            // 点在关闭按钮上不要触发拖动
-            if (event.target.closest('button')) return;
-            const rect = panel.getBoundingClientRect();
-            dragging = true;
-            offsetX = event.clientX - rect.left;
-            offsetY = event.clientY - rect.top;
-            panel.style.right = 'auto';
-            panel.style.bottom = 'auto';
-            panel.style.left = rect.left + 'px';
-            panel.style.top = rect.top + 'px';
-            try { handle.setPointerCapture(event.pointerId); } catch (err) { /* 忽略 */ }
+        handle.addEventListener('touchstart', (event) => {
+            if (isOnButton(event.target)) return;
+            const touch = event.touches && event.touches[0];
+            if (touch) beginPanelDrag(touch.clientX, touch.clientY);
+        }, { passive: true });
+
+        handle.addEventListener('mousedown', (event) => {
+            if (isOnButton(event.target)) return;
+            beginPanelDrag(event.clientX, event.clientY);
             event.preventDefault();
         });
-
-        handle.addEventListener('pointermove', (event) => {
-            if (!dragging) return;
-            const maxLeft = window.innerWidth - panel.getBoundingClientRect().width - 4;
-            const left = Math.min(Math.max(0, event.clientX - offsetX), Math.max(0, maxLeft));
-            const top = Math.min(Math.max(0, event.clientY - offsetY), window.innerHeight - 40);
-            panel.style.left = left + 'px';
-            panel.style.top = top + 'px';
-        });
-
-        const endDrag = (event) => {
-            if (!dragging) return;
-            dragging = false;
-            try { handle.releasePointerCapture(event.pointerId); } catch (err) { /* 忽略 */ }
-            const rect = panel.getBoundingClientRect();
-            gmSet(PANEL_POS_KEY, { left: Math.round(rect.left), top: Math.round(rect.top) });
-        };
-        handle.addEventListener('pointerup', endDrag);
-        handle.addEventListener('pointercancel', endDrag);
     }
 
     function openOffsetPanel() {
         ensurePanelStyle();
         if (state.panelEl && document.body.contains(state.panelEl)) {
             state.panelEl.style.display = 'block';
-            // 屏幕尺寸可能变过（横竖屏切换），恢复后钳一次
+            // 屏幕尺寸可能变过（横竖屏切换），恢复后钳一次；
+            // 只有已经用 left/top 定位过（拖过）才需要钳
             if (state.panelEl.style.left) clampPanelToViewport(state.panelEl);
             state.plannedOffset = readOffset(state.lastCode || detectCode() || '');
             refreshPanel();

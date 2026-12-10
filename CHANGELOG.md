@@ -2,6 +2,22 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.3] - 2026-12-10
+
+### 修复
+
+- **面板关闭再打开后拖不动**（真机反馈）。原因是拖动用 `pointerdown` + `setPointerCapture` 实现，而 iOS WKWebView 上 `setPointerCapture` 可能失败；失败被 try/catch 吞掉后，`pointermove` 不再派发给把手，拖动即失效。
+
+### 变更
+
+- 拖动改为 **touch + mouse 双通道**，`touchmove` 挂在 `document` 上并以 `passive:false` 注册（手指移出把手后仍能继续拖，同时阻止页面跟着滚动），彻底不再依赖 `setPointerCapture`。
+- 拖动状态与 `document` 监听器提升到模块级、**只绑定一次**。原先每次创建面板都会往 `document` 挂一组监听器，SPA 反复重建面板时会累积泄漏。
+
+### 验证
+
+- 浏览器端 58 项全通过，新增关键回归「★ 关闭再打开后仍可拖动」（`384,28 → 334,78`）。
+- 说明：`setPointerCapture` 失败这一根因无法在桌面 Chromium 复现（桌面环境 capture 正常），因此该修复在桌面上是「改用更稳的写法」，**真机效果仍需实测**。
+
 ## [0.4.2] - 2026-12-10
 
 ### 修复
