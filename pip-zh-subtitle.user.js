@@ -4,7 +4,7 @@
 // @author       lingyuncrystal
 // @license      MIT
 // @icon         data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAADhlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAQKADAAQAAAABAAAAQAAAAABlmWCKAAADf0lEQVR4Ae1bP28TMRR/tigTCxJqSReaioopUQUViAGmDkggtg5IXRDwHfgI/Q78W5AY2BADQycYEChFVcqCGjWwNKJCYmFqJJv37mLHvdylbprk7Dt78fn52X6/n599jnMPIKRyM8BOAJ9VqrVbTLB7krOb2G4JG58HYGdP0McEVOWhBPiLHe8yIT9LLt932jufsIzi45MNAXz+Uv0hcP4Uu7t8fJdOaLRAiI39X81XaI0YZtFQAi5U61dmgL9GpZVhnbhahy7Q6IJY/9Nu/siyMZOAykL9DjD2lgE7l9XYB7kE+Q+kXOv8bH5IszeVAALPGH+HDWbSGnko60op7qeRMEBA7Pas4fvMJyeJPKELciW5HHhCkcdr3m+3T2CKijShhA0LRzAfKdBu7+uGlwY6KSNs0RvNqDhjPLPeq84Q9R9nry7C7LXFvsDhp4OtPTj4tpduYfw6f4mV0TlBE3BxoXYbhZnveQJfe7Ka3qlj0h3YzCYAMdKBDg9LH8lsvQS4ZHcdwzExc+g0qzrXHkDH24FXgtJK5ORev9HNXEpz6KG0TG1S7ygfqWoCsLRk05h0CPz3Z5u26lPSW7UmAA3SWPUSwNnHHzblSCZWTUD+v+qmSX7/F6xBwDQNcGesQIA7c5GPJcED8uHdnVGDB7gzF/lYEjwgH97dGTV4gDtzkY8lwQPy4d2dUYMHuDMX+Vhi3ghZW0DXTwBuXZDGNllD0IojERBdkVvev+mRHH0o/R5g7QH0ZwPdt/uQyFbbZE8AXoVn/ttiO5qDeqVfAoEAB71yqiaV3gOsN8Fh0/Lg68aw6onVvblOH66dLpXeAwIBp3Mg/1vrTwLmq8tWn5b6DzlGsN/ejrCHJVCUGR0Vh+EB8nDUTvxr18eqCcANgD45L0UysZoHoV1EPzcuBsZ9OBrHocfARlijpD2Agg2UsOi5iVUTQJEWRQeu8JlYNQG9MJOWUipw3uphjSDqgxCV8EPiR/i98PMCg8cAGvEYQ2leKIxHCEAhr1SXv6DQyxAZBSorx92/0Wlv38B6oXT0EugJBMXYRGEmSqMgeRwwIdYRjgZP0JIEQBRRgTE2WNclhYIkDBaRa8loEcI2QAAJKbaGYmyK4AmEISteKJMARQLF2NC6obKPiWwnDGnBUgpPchNUcjMvb+CkyQI+M4oqocCKIoXOJjCGYukY+A/YWQJyZatFNgAAAABJRU5ErkJggg==
-// @version      0.3.2
+// @version      0.3.3
 // @updateURL    https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @description  视频没有中文字幕时，按番号自动从字幕库取简体中文 SRT，挂成 TextTrack；浏览器悬浮窗 / 画中画会自动显示（已在 iOS Alook 悬浮播放实测通过）
@@ -1049,6 +1049,8 @@
             'font-family:inherit;cursor:pointer;-webkit-user-select:none;user-select:none}',
             '.pzsub-btns button:active{background:#243044}',
             '.pzsub-btns button[data-reset]{grid-column:span 2;color:#ffd479;border-color:#4a3f18}',
+            '.pzsub-btns button[data-reload]{grid-column:span 4;font-size:12.5px;padding:8px 4px;',
+            'color:#9fd6ff;border-color:#2f4a6b}',
             '.pzsub-hint{margin-top:8px;font-size:11.5px;color:#7d8ba1;min-height:16px}',
         ].join('');
         (document.head || document.documentElement).appendChild(style);
@@ -1132,9 +1134,60 @@
         const clamped = wanted !== (result.offset || 0);
         state.plannedOffset = result.offset || 0;
         refreshPanel();
+        nudgeSeek(video);
         setPanelHint(clamped
             ? '这个偏移会让字幕全部越出片长，已退回 ' + formatOffset(state.lastOffset)
-            : '已生效 ' + formatOffset(state.lastOffset) + '（' + result.count + ' 条）');
+            : '已生效 ' + formatOffset(state.lastOffset) + '（' + result.count + ' 条）；小窗没变就点「重载字幕轨」');
+    }
+
+    /**
+     * 极小幅度 seek 抖动。
+     *
+     * 目的：Alook 的悬浮窗只在弹出时解析一次字幕轨，之后不再回看 DOM。
+     * 有些原生播放器在 seek 时会重新对齐字幕轨，这是页面侧唯一可能触发它
+     * 重读的「外部刺激」。幅度取 20ms，肉眼看不出、不影响观感。
+     */
+    function nudgeSeek(video) {
+        if (!video) return;
+        const duration = video.duration;
+        if (!Number.isFinite(duration) || duration <= 0) return;
+        const before = video.currentTime;
+        const forward = before + 0.02;
+        const target = forward <= duration - 0.05 ? forward : Math.max(0, before - 0.02);
+        try {
+            video.currentTime = target;
+        } catch (err) {
+            log('seek 抖动失败', err);
+        }
+    }
+
+    /**
+     * 手动重载：彻底重建字幕轨再抖动一次。
+     * 这是给「小窗开着但字幕没热更新」准备的手动出口——
+     * 重建会让 page 侧拿到全新元素，配合 seek 抖动尽量逼原生层重新读取。
+     */
+    async function reloadSubtitleTrack() {
+        const code = state.lastCode || detectCode();
+        const video = state.lastVideo || pickMainVideo();
+        if (!video || !state.lastSrt) {
+            setPanelHint('字幕还没挂载，没有可重载的轨');
+            return;
+        }
+        const wanted = clampOffset(state.plannedOffset);
+        const cues = (state.lastCues && state.lastCues.length) ? state.lastCues : parseSrt(state.lastSrt);
+        const wasPaused = video.paused;
+
+        setPanelHint('正在重建字幕轨…');
+        removeOwnTracks(video);
+        const result = await injectSubtitle(video, state.lastSrt, cues, wanted);
+        state.lastOffset = writeOffset(code || '', result.offset || 0);
+        nudgeSeek(video);
+        if (!wasPaused && video.paused) {
+            try { await video.play(); } catch (err) { log('恢复播放失败', err); }
+        }
+        setPanelHint(result.channel === 'none'
+            ? '重建失败，已回退到 ' + formatOffset(state.lastOffset)
+            : '已重建字幕轨；若小窗仍无字幕，需重开小窗');
     }
 
     function bindPanelButtonRepeat(panel) {
@@ -1193,11 +1246,12 @@
             '<button data-delta="0.5">+0.5</button>',
             '<button data-delta="1">+1</button>',
             '<button data-reset>重置</button>',
+            '<button data-reload>重载字幕轨（小窗没更新时点这里）</button>',
         ].join('');
 
         const hint = document.createElement('div');
         hint.className = 'pzsub-hint';
-        hint.textContent = '拖动或长按微调，改完立刻生效';
+        hint.textContent = '拖动或长按微调，改完立刻生效；小窗没变就点「重载字幕轨」';
 
         panel.appendChild(head);
         panel.appendChild(range);
@@ -1215,6 +1269,9 @@
         });
         btns.querySelector('button[data-reset]').addEventListener('click', () => {
             queueLiveOffset(0);
+        });
+        btns.querySelector('button[data-reload]').addEventListener('click', () => {
+            reloadSubtitleTrack();
         });
         head.querySelector('.pzsub-x').addEventListener('click', () => {
             panel.style.display = 'none';
