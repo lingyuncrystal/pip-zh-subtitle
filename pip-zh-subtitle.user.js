@@ -4,7 +4,7 @@
 // @author       lingyuncrystal
 // @license      MIT
 // @icon         data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAADhlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAQKADAAQAAAABAAAAQAAAAABlmWCKAAADf0lEQVR4Ae1bP28TMRR/tigTCxJqSReaioopUQUViAGmDkggtg5IXRDwHfgI/Q78W5AY2BADQycYEChFVcqCGjWwNKJCYmFqJJv37mLHvdylbprk7Dt78fn52X6/n599jnMPIKRyM8BOAJ9VqrVbTLB7krOb2G4JG58HYGdP0McEVOWhBPiLHe8yIT9LLt932jufsIzi45MNAXz+Uv0hcP4Uu7t8fJdOaLRAiI39X81XaI0YZtFQAi5U61dmgL9GpZVhnbhahy7Q6IJY/9Nu/siyMZOAykL9DjD2lgE7l9XYB7kE+Q+kXOv8bH5IszeVAALPGH+HDWbSGnko60op7qeRMEBA7Pas4fvMJyeJPKELciW5HHhCkcdr3m+3T2CKijShhA0LRzAfKdBu7+uGlwY6KSNs0RvNqDhjPLPeq84Q9R9nry7C7LXFvsDhp4OtPTj4tpduYfw6f4mV0TlBE3BxoXYbhZnveQJfe7Ka3qlj0h3YzCYAMdKBDg9LH8lsvQS4ZHcdwzExc+g0qzrXHkDH24FXgtJK5ORev9HNXEpz6KG0TG1S7ygfqWoCsLRk05h0CPz3Z5u26lPSW7UmAA3SWPUSwNnHHzblSCZWTUD+v+qmSX7/F6xBwDQNcGesQIA7c5GPJcED8uHdnVGDB7gzF/lYEjwgH97dGTV4gDtzkY8lwQPy4d2dUYMHuDMX+Vhi3ghZW0DXTwBuXZDGNllD0IojERBdkVvev+mRHH0o/R5g7QH0ZwPdt/uQyFbbZE8AXoVn/ttiO5qDeqVfAoEAB71yqiaV3gOsN8Fh0/Lg68aw6onVvblOH66dLpXeAwIBp3Mg/1vrTwLmq8tWn5b6DzlGsN/ejrCHJVCUGR0Vh+EB8nDUTvxr18eqCcANgD45L0UysZoHoV1EPzcuBsZ9OBrHocfARlijpD2Agg2UsOi5iVUTQJEWRQeu8JlYNQG9MJOWUipw3uphjSDqgxCV8EPiR/i98PMCg8cAGvEYQ2leKIxHCEAhr1SXv6DQyxAZBSorx92/0Wlv38B6oXT0EugJBMXYRGEmSqMgeRwwIdYRjgZP0JIEQBRRgTE2WNclhYIkDBaRa8loEcI2QAAJKbaGYmyK4AmEISteKJMARQLF2NC6obKPiWwnDGnBUgpPchNUcjMvb+CkyQI+M4oqocCKIoXOJjCGYukY+A/YWQJyZatFNgAAAABJRU5ErkJggg==
-// @version      0.4.5
+// @version      0.4.6
 // @updateURL    https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @description  视频没有中文字幕时，按番号自动从字幕库取简体中文 SRT，挂成 TextTrack；浏览器悬浮窗 / 画中画会自动显示（已在 iOS Alook 悬浮播放实测通过）
@@ -39,6 +39,11 @@
     // 常见片头/删减长度（秒）；估算结果靠近这些值时吸附过去，避免 62.3s 这种假精确
     const OFFSET_SNAP_CANDIDATES = [10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 300, 480, 600];
     const OFFSET_SNAP_TOLERANCE_SEC = 6;
+    // 字幕挂载后是否自动估算并套用偏差（默认开启，可在菜单里关）
+    const AUTO_ESTIMATE_KEY = CACHE_PREFIX + 'autoEstimate';
+    // 后台等片长就绪的最长轮询：60 × 500ms = 30s
+    const AUTO_ESTIMATE_WAIT_TRIES = 60;
+    const AUTO_ESTIMATE_WAIT_MS = 500;
 
     // 自动生效的站点：这些站点的视频页几乎都有番号，命中即自动跑
     const AUTO_HOSTS = [
@@ -87,6 +92,7 @@
         panelEl: null,       // 常驻调节面板
         pendingEstimate: null, // 面板上「估算但还没确认应用」的结果
         durationWait: null,    // 等待片长加载的轮询句柄（估算按钮用）
+        autoEstimateTimer: 0,  // 字幕挂载后自动估算的轮询句柄
     };
 
     /* ===== 模块 1：通用工具 ===== */
@@ -983,6 +989,76 @@
         return result;
     }
 
+    /** 自动校准开关：默认开启，用户可关。读的是 GM 持久值。 */
+    function readAutoEstimate() {
+        return gmGet(AUTO_ESTIMATE_KEY, true) !== false;
+    }
+
+    function writeAutoEstimate(on) {
+        gmSet(AUTO_ESTIMATE_KEY, Boolean(on));
+    }
+
+    /**
+     * 字幕挂载成功后调用：自动按片长估算偏差并应用，免去手动点两次。
+     *
+     * 四道保护，缺一不可：
+     * 1) 开关关闭 → 直接不碰；
+     * 2) 该片源已有偏移（手动调过或上次自动套用过）→ 尊重现状，不覆盖；
+     * 3) 片长没就绪 → 后台轮询等（真实站点元数据延迟），不打扰、最多 30s；
+     * 4) 只自动套用 high/medium 两档；low（仅供参考）只提示不套用，避免推错几十秒。
+     *
+     * 应用走 applyLiveOffset 的同一条路径：写回偏移、重挂轨、保留播放位置。
+     */
+    function autoEstimateAndApply(code, video, cues, initialOffset) {
+        clearTimeout(state.autoEstimateTimer);
+        if (!readAutoEstimate()) return;
+        if (!code || !video || !cues || !cues.length) return;
+        if (initialOffset) {
+            log('自动校准跳过：该片源已有偏移 ' + initialOffset + 's');
+            return;
+        }
+
+        let tries = 0;
+        const attempt = () => {
+            // 每一轮都重新确认开关与现状，期间用户若手动调了就立刻收手
+            if (!readAutoEstimate()) { clearTimeout(state.autoEstimateTimer); return; }
+            if (readOffset(code, video) !== 0) {
+                log('自动校准收手：期间已有偏移');
+                clearTimeout(state.autoEstimateTimer);
+                return;
+            }
+            const resolved = findVideoWithDuration();
+            const result = estimateOffsetFromDuration(cues, video,
+                resolved ? resolved.duration : undefined);
+            if (!result.ok && result.waiting) {
+                // 片长还没就绪（真实站点常见），继续后台等
+                tries++;
+                if (tries <= AUTO_ESTIMATE_WAIT_TRIES) {
+                    state.autoEstimateTimer = setTimeout(attempt, AUTO_ESTIMATE_WAIT_MS);
+                } else {
+                    log('自动校准放弃：等待片长超时');
+                }
+                return;
+            }
+            clearTimeout(state.autoEstimateTimer);
+            if (!result.ok || !result.offset) return;   // 没发现偏差或无法估算
+            if (result.level === 'low') {
+                // 规律不明确：只提示，不静默套用
+                log('自动校准未套用（仅供参考）：' + result.note);
+                toast('片长估算 ' + formatOffset(result.offset) + ' 仅供参考，未自动套用；可在面板确认', 3600);
+                return;
+            }
+            state.plannedOffset = result.offset;
+            applyLiveOffset();
+            const levelText = { high: '较可靠', medium: '中等把握' }[result.level] || '';
+            toast('已按片长自动校准 ' + formatOffset(result.offset) + '（' + levelText + '）' +
+                  '｜若正在小窗看，请重开一次悬浮窗', 4000);
+            log('自动校准已应用', code, result.offset, result.level);
+        };
+        // 片长就绪就立即套用；没就绪则进入轮询（挂载初期通常是这种情况）
+        attempt();
+    }
+
     /* ===== 模块 8：主流程 ===== */
 
     async function attachChineseSubtitle(video, options = {}) {
@@ -1048,6 +1124,8 @@
                   (fromCache ? '，来自缓存' : '') + offsetNote + '）' + suffix +
                   '，现在起悬浮窗即可显示', 4600);
             log('挂载成功', code, result.channel, result.count, '条');
+            // 获取字幕后自动估算并套用偏差：片长还没就绪时内部会后台轮询等待
+            autoEstimateAndApply(code, video, cues, offset);
             return true;
         } catch (err) {
             state.lastError = err && err.message ? err.message : String(err);
@@ -1152,6 +1230,12 @@
             toast('已清除 ' + code + ' 的缓存');
         });
         GM_registerMenuCommand('打开字幕延迟调节面板', openOffsetPanel);
+        GM_registerMenuCommand('片长自动校准：' + (readAutoEstimate() ? '开（点此关闭）' : '关（点此开启）'), () => {
+            const on = !readAutoEstimate();
+            writeAutoEstimate(on);
+            toast('片长自动校准已' + (on ? '开启：下次挂载字幕后会自动估算并套用偏差' :
+                '关闭：以后只挂载字幕，不自动改偏差'), 3600);
+        });
         GM_registerMenuCommand('在本站常驻启用 / 取消', toggleHostWhitelist);
         GM_registerMenuCommand('显示诊断信息', () => {
             const video = pickMainVideo();

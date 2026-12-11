@@ -27,7 +27,7 @@ function buildTestCopy() {
         pickBestEntry, pickSimplifiedSrt, hasChineseTrack, toSiteAbsolute,
         srtToVtt, applyOffsetToVtt, shiftCues, formatVttTimestamp,
         readOffset, writeOffset, formatOffset, offsetScopeKey, estimateOffsetFromDuration,
-        resolveVideoDuration, findVideoWithDuration,
+        resolveVideoDuration, findVideoWithDuration, readAutoEstimate, writeAutoEstimate,
         srtToVtt,
     };
 `;
@@ -235,6 +235,13 @@ eq('没有字幕时不算等待', T.estimateOffsetFromDuration([], { duration: N
 const viaOverride = T.estimateOffsetFromDuration(estCues, { duration: NaN }, 664);
 eq('覆盖片长后能估算', viaOverride.ok, true);
 eq('覆盖片长后偏移与正常一致', viaOverride.offset, 60);
+
+console.log('\n== 自动校准开关 ==');
+eq('默认开启', T.readAutoEstimate(), true);
+T.writeAutoEstimate(false);
+eq('可关闭', T.readAutoEstimate(), false);
+T.writeAutoEstimate(true);
+eq('可重新开启', T.readAutoEstimate(), true);
 
 console.log('\n== 结果 ==');
 console.log('  pass=' + pass + '  fail=' + fail);
