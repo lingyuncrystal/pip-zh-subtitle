@@ -27,6 +27,7 @@ function buildTestCopy() {
         pickBestEntry, pickSimplifiedSrt, hasChineseTrack, toSiteAbsolute,
         srtToVtt, applyOffsetToVtt, shiftCues, formatVttTimestamp,
         readOffset, writeOffset, formatOffset, offsetScopeKey, estimateOffsetFromDuration,
+        resolveVideoDuration, findVideoWithDuration,
         srtToVtt,
     };
 `;
@@ -210,6 +211,30 @@ const r3 = T.estimateOffsetFromDuration(estCues, { duration: 1000 });
 eq('无规律时低置信', r3.level, 'low');
 eq('片长未就绪不可估算', T.estimateOffsetFromDuration(estCues, { duration: NaN }).ok, false);
 eq('没有字幕不可估算', T.estimateOffsetFromDuration([], { duration: 600 }).ok, false);
+
+console.log('\n== 片长解析（真实站点场景）==');
+eq('duration 正常 → 直接取', T.resolveVideoDuration({ duration: 664 }).value, 664);
+eq('duration NaN 时从 seekable 末尾兜底',
+    T.resolveVideoDuration({ duration: NaN, seekable: { length: 1, end: () => 664 } }).value, 664);
+eq('duration 为 Infinity（HLS）时从 seekable 兜底',
+    T.resolveVideoDuration({ duration: Infinity, seekable: { length: 1, end: () => 664 } }).value, 664);
+eq('seekable 来源被标注',
+    T.resolveVideoDuration({ duration: NaN, seekable: { length: 1, end: () => 664 } }).source, 'seekable');
+eq('完全拿不到片长 → 0',
+    T.resolveVideoDuration({ duration: NaN, seekable: { length: 0 } }).value, 0);
+eq('seekable.end 抛错不崩',
+    T.resolveVideoDuration({ duration: NaN, seekable: { length: 1, end: () => { throw new Error('x'); } } }).value, 0);
+eq('null video → 0', T.resolveVideoDuration(null).value, 0);
+
+console.log('\n== 片长未就绪：等待标志与覆盖值 ==');
+const waiting = T.estimateOffsetFromDuration(estCues, { duration: NaN, seekable: { length: 0 } });
+eq('片长未就绪时 ok=false', waiting.ok, false);
+eq('片长未就绪时标记 waiting=true', waiting.waiting, true);
+eq('没有字幕时不算等待', T.estimateOffsetFromDuration([], { duration: NaN }).waiting, undefined);
+// 等待轮询拿到片长后用覆盖值估算，效果与 duration 直接可用时一致
+const viaOverride = T.estimateOffsetFromDuration(estCues, { duration: NaN }, 664);
+eq('覆盖片长后能估算', viaOverride.ok, true);
+eq('覆盖片长后偏移与正常一致', viaOverride.offset, 60);
 
 console.log('\n== 结果 ==');
 console.log('  pass=' + pass + '  fail=' + fail);

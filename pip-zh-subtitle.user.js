@@ -4,7 +4,7 @@
 // @author       lingyuncrystal
 // @license      MIT
 // @icon         data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAADhlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAQKADAAQAAAABAAAAQAAAAABlmWCKAAADf0lEQVR4Ae1bP28TMRR/tigTCxJqSReaioopUQUViAGmDkggtg5IXRDwHfgI/Q78W5AY2BADQycYEChFVcqCGjWwNKJCYmFqJJv37mLHvdylbprk7Dt78fn52X6/n599jnMPIKRyM8BOAJ9VqrVbTLB7krOb2G4JG58HYGdP0McEVOWhBPiLHe8yIT9LLt932jufsIzi45MNAXz+Uv0hcP4Uu7t8fJdOaLRAiI39X81XaI0YZtFQAi5U61dmgL9GpZVhnbhahy7Q6IJY/9Nu/siyMZOAykL9DjD2lgE7l9XYB7kE+Q+kXOv8bH5IszeVAALPGH+HDWbSGnko60op7qeRMEBA7Pas4fvMJyeJPKELciW5HHhCkcdr3m+3T2CKijShhA0LRzAfKdBu7+uGlwY6KSNs0RvNqDhjPLPeq84Q9R9nry7C7LXFvsDhp4OtPTj4tpduYfw6f4mV0TlBE3BxoXYbhZnveQJfe7Ka3qlj0h3YzCYAMdKBDg9LH8lsvQS4ZHcdwzExc+g0qzrXHkDH24FXgtJK5ORev9HNXEpz6KG0TG1S7ygfqWoCsLRk05h0CPz3Z5u26lPSW7UmAA3SWPUSwNnHHzblSCZWTUD+v+qmSX7/F6xBwDQNcGesQIA7c5GPJcED8uHdnVGDB7gzF/lYEjwgH97dGTV4gDtzkY8lwQPy4d2dUYMHuDMX+Vhi3ghZW0DXTwBuXZDGNllD0IojERBdkVvev+mRHH0o/R5g7QH0ZwPdt/uQyFbbZE8AXoVn/ttiO5qDeqVfAoEAB71yqiaV3gOsN8Fh0/Lg68aw6onVvblOH66dLpXeAwIBp3Mg/1vrTwLmq8tWn5b6DzlGsN/ejrCHJVCUGR0Vh+EB8nDUTvxr18eqCcANgD45L0UysZoHoV1EPzcuBsZ9OBrHocfARlijpD2Agg2UsOi5iVUTQJEWRQeu8JlYNQG9MJOWUipw3uphjSDqgxCV8EPiR/i98PMCg8cAGvEYQ2leKIxHCEAhr1SXv6DQyxAZBSorx92/0Wlv38B6oXT0EugJBMXYRGEmSqMgeRwwIdYRjgZP0JIEQBRRgTE2WNclhYIkDBaRa8loEcI2QAAJKbaGYmyK4AmEISteKJMARQLF2NC6obKPiWwnDGnBUgpPchNUcjMvb+CkyQI+M4oqocCKIoXOJjCGYukY+A/YWQJyZatFNgAAAABJRU5ErkJggg==
-// @version      0.4.4
+// @version      0.4.5
 // @updateURL    https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @description  视频没有中文字幕时，按番号自动从字幕库取简体中文 SRT，挂成 TextTrack；浏览器悬浮窗 / 画中画会自动显示（已在 iOS Alook 悬浮播放实测通过）
@@ -86,6 +86,7 @@
         liveTimer: 0,        // 实时应用的防抖定时器
         panelEl: null,       // 常驻调节面板
         pendingEstimate: null, // 面板上「估算但还没确认应用」的结果
+        durationWait: null,    // 等待片长加载的轮询句柄（估算按钮用）
     };
 
     /* ===== 模块 1：通用工具 ===== */
@@ -860,13 +861,54 @@
     }
 
     /**
+     * 尽力解析出一个可用于估算的片长。
+     * 真实站点上 video.duration 常常暂时无效：元数据未加载时是 NaN，
+     * HLS / MediaSource 流可能是 Infinity；此时 seekable 末尾往往有全片范围，可兜底。
+     * 返回 { value, source }，value <= 0 表示暂时拿不到。
+     */
+    function resolveVideoDuration(video) {
+        if (!video) return { value: 0, source: '' };
+        const duration = Number(video.duration);
+        if (Number.isFinite(duration) && duration > 0) {
+            return { value: duration, source: 'duration' };
+        }
+        try {
+            const seekable = video.seekable;
+            if (seekable && seekable.length > 0) {
+                const end = Number(seekable.end(seekable.length - 1));
+                if (Number.isFinite(end) && end > 0) {
+                    return { value: end, source: 'seekable' };
+                }
+            }
+        } catch (err) { /* 未就绪时 end() 可能抛错 */ }
+        return { value: 0, source: '' };
+    }
+
+    /**
+     * 在页面所有 video 里找一个有有效片长的。
+     * missav 这类页面可能同时有预览/广告 video，pickMainVideo 按面积选中的未必已加载元数据。
+     */
+    function findVideoWithDuration() {
+        const candidates = [];
+        if (state.lastVideo) candidates.push(state.lastVideo);
+        for (const v of document.querySelectorAll('video')) {
+            if (!candidates.includes(v)) candidates.push(v);
+        }
+        for (const v of candidates) {
+            const r = resolveVideoDuration(v);
+            if (r.value > 0) return { video: v, duration: r.value, source: r.source };
+        }
+        return null;
+    }
+
+    /**
      * 按片长给一个「估算」偏差，不静默应用。
      *
      * 思路：字幕末条通常结束在片尾/ED 前几秒。若当前视频比这个结束点长出一截，
      * 多出来的部分最可能是片头/预告（也可能是别的剪辑，所以只当建议）。
      * 片尾差接近常见片头长度时吸附到整数值，避免 62.3s 这种假精确。
      */
-    function estimateOffsetFromDuration(cues, video) {
+    function estimateOffsetFromDuration(cues, video, durationOverride) {
         const result = { ok: false, offset: 0, level: 'none', note: '', raw: 0 };
         const list = Array.isArray(cues) ? cues : [];
         if (!list.length) {
@@ -878,11 +920,21 @@
             result.note = '没找到视频';
             return result;
         }
-        const duration = Number(target.duration);
-        if (!Number.isFinite(duration) || duration <= 0) {
-            result.note = '片长还没准备好（等视频元数据加载后再试）';
+        let resolved = Number.isFinite(durationOverride) && durationOverride > 0
+            ? { value: durationOverride, source: 'resolved' }
+            : resolveVideoDuration(target);
+        if (resolved.value <= 0) {
+            // 选中的 video 没就绪，试试页面上其他 video（预览/广告可能抢了主位）
+            const alt = findVideoWithDuration();
+            if (alt) resolved = { value: alt.duration, source: alt.source };
+        }
+        if (resolved.value <= 0) {
+            result.note = '片长还没加载（请先播放视频，等进度条出现后再点估算）';
+            result.waiting = true;
             return result;
         }
+        const duration = resolved.value;
+        result.durationSource = resolved.source;   // 'duration' 或 'seekable'，诊断用
         let lastEnd = -Infinity;
         for (const cue of list) {
             const end = Number(cue && cue.end);
@@ -920,6 +972,11 @@
         } else {
             result.level = 'low';
             result.note = '片尾差 ' + raw.toFixed(1) + 's，规律不明确，估算仅供参考';
+        }
+        // 用 seekable 兜底拿到的片长精度略低（可能是分段范围），调低一档置信度
+        if (resolved.source === 'seekable') {
+            if (result.level === 'high') result.level = 'medium';
+            result.note += '（片长取自可拖动范围，精度略低）';
         }
         result.ok = true;
         result.offset = offset;
@@ -1246,10 +1303,76 @@
     }
 
     function clearPendingEstimate() {
+        stopDurationWait();
         if (!state.pendingEstimate) return;
         state.pendingEstimate = null;
         const button = state.panelEl && state.panelEl.querySelector('button[data-estimate]');
         if (button) button.textContent = '按片长估算偏差';
+    }
+
+    /** 停止等待片长的轮询，并复位按钮文字（不碰 pendingEstimate）。 */
+    function stopDurationWait() {
+        if (!state.durationWait) return;
+        clearInterval(state.durationWait.timer);
+        state.durationWait = null;
+        const button = state.panelEl && state.panelEl.querySelector('button[data-estimate]');
+        if (button && !state.pendingEstimate) button.textContent = '按片长估算偏差';
+    }
+
+    /**
+     * 点击估算但片长还没加载时进入等待：每 500ms 复查一次，最多等 30 秒。
+     * 一旦 duration / seekable 就绪，立即算出待确认结果，按钮变回「应用估算 +Xs」，
+     * 用户再点一次才真正应用——仍然保持两次点击，防误触逻辑不变。
+     */
+    function waitForDurationThenEstimate(btns) {
+        stopDurationWait();
+        const button = btns && btns.querySelector('button[data-estimate]');
+        if (button) button.textContent = '等待片长…';
+        setPanelHint('片长还没加载：请先点播放视频，元数据出来后会自动给估算值');
+        toast('片长还没准备好，先播放一下视频，我会自动重试', 3400);
+
+        let attempts = 0;
+        const timer = setInterval(() => {
+            attempts++;
+            const resolved = findVideoWithDuration();
+            if (resolved) {
+                stopDurationWait();
+                // 片长已就绪：用刚拿到的值直接估算，并标记为「刚就绪」
+                const cues = (state.lastCues && state.lastCues.length) ? state.lastCues : [];
+                prepareEstimate(btns, estimateOffsetFromDuration(cues, resolved.video, resolved.duration), true);
+                return;
+            }
+            if (attempts >= 60) {   // 60 × 500ms = 30s
+                stopDurationWait();
+                setPanelHint('等待片长超时：请确认视频已加载（点一下播放），再点估算');
+                toast('片长始终没加载，估算已取消', 3000);
+            }
+        }, 500);
+        state.durationWait = { timer };
+        // 立刻试一次，覆盖「其实刚好就绪」的情况
+        const immediate = findVideoWithDuration();
+        if (immediate) {
+            stopDurationWait();
+            const cues = (state.lastCues && state.lastCues.length) ? state.lastCues : [];
+            prepareEstimate(btns, estimateOffsetFromDuration(cues, immediate.video, immediate.duration), true);
+        }
+    }
+
+    /** 把估算结果设为待确认并更新面板 UI（点击估算与等待就绪后共用）。 */
+    function prepareEstimate(btns, result, justResolved) {
+        if (!result || !result.ok) {
+            const note = result ? result.note : '未知原因';
+            setPanelHint('估算失败：' + note);
+            toast('估算失败：' + note, 3200);
+            return;
+        }
+        const levelText = { high: '较可靠', medium: '中等把握', low: '仅供参考' }[result.level] || '仅供参考';
+        state.pendingEstimate = result;
+        const button = btns && btns.querySelector('button[data-estimate]');
+        if (button) button.textContent = '应用估算 ' + (result.offset > 0 ? '+' : '') + result.offset + 's';
+        const tail = justResolved ? '（片长刚就绪）' : '';
+        setPanelHint(result.note + '（' + levelText + '）' + tail + '｜再点一次按钮应用，之后仍可手动微调');
+        toast('估算 ' + formatOffset(result.offset) + '（' + levelText + '）：' + result.note, 4200);
     }
 
     /**
@@ -1592,7 +1715,18 @@
                 toast('已应用估算偏差 ' + formatOffset(value) + '｜可继续手动微调', 3600);
                 return;
             }
-
+            if (state.durationWait) {
+                // 正在等片长时再点一次：立即复查，而不是重置等待
+                const resolved = findVideoWithDuration();
+                if (resolved) {
+                    stopDurationWait();
+                    const cues = (state.lastCues && state.lastCues.length) ? state.lastCues : [];
+                    prepareEstimate(btns, estimateOffsetFromDuration(cues, resolved.video, resolved.duration), true);
+                } else {
+                    toast('片长还没加载，先播放一下视频', 2200);
+                }
+                return;
+            }
             const code = state.lastCode || detectCode();
             const video = state.lastVideo || pickMainVideo();
             let srt = state.lastSrt;
@@ -1602,17 +1736,12 @@
                 : (srt ? parseSrt(srt) : []);
 
             const result = estimateOffsetFromDuration(cues, video);
-            if (!result.ok) {
-                setPanelHint('估算失败：' + result.note);
-                toast('估算失败：' + result.note, 3200);
+            if (result.waiting) {
+                // 片长没就绪：进入等待轮询，不直接判失败
+                waitForDurationThenEstimate(btns);
                 return;
             }
-            const levelText = { high: '较可靠', medium: '中等把握', low: '仅供参考' }[result.level] || '仅供参考';
-            state.pendingEstimate = result;
-            const button = btns.querySelector('button[data-estimate]');
-            button.textContent = '应用估算 ' + (result.offset > 0 ? '+' : '') + result.offset + 's';
-            setPanelHint(result.note + '（' + levelText + '）｜再点一次按钮应用，之后仍可手动微调');
-            toast('估算 ' + formatOffset(result.offset) + '（' + levelText + '）：' + result.note, 4200);
+            prepareEstimate(btns, result);
         });
         head.querySelector('.pzsub-x').addEventListener('click', () => {
             const rect = panel.getBoundingClientRect();
