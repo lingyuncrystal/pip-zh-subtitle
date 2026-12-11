@@ -24,10 +24,12 @@ function buildTestCopy() {
     /* ===== 测试出口（运行时注入，脚本本体不含） ===== */
     globalThis.__pipZhSubTest = {
         normalizeCode, extractCodeFromText, parseSrt, decodeBytes,
-        pickBestEntry, pickSimplifiedSrt, hasChineseTrack, toSiteAbsolute,
+        pickBestEntry, pickSimplifiedSrt, hasChineseTrack, hasSiteSubtitle, hasVisibleDomSubtitle,
+        toSiteAbsolute, cueTextAtTime,
         srtToVtt, applyOffsetToVtt, shiftCues, formatVttTimestamp,
         readOffset, writeOffset, formatOffset, offsetScopeKey, estimateOffsetFromDuration,
         resolveVideoDuration, findVideoWithDuration, readAutoEstimate, writeAutoEstimate,
+        readSiteTrackSkip, writeSiteTrackSkip, readInpageOverlay, writeInpageOverlay,
         srtToVtt,
     };
 `;
@@ -242,6 +244,59 @@ T.writeAutoEstimate(false);
 eq('可关闭', T.readAutoEstimate(), false);
 T.writeAutoEstimate(true);
 eq('可重新开启', T.readAutoEstimate(), true);
+
+console.log('\n== 站点字幕跳过 / 网页字幕开关 ==');
+eq('站点字幕跳过默认开', T.readSiteTrackSkip(), true);
+T.writeSiteTrackSkip(false);
+eq('站点字幕跳过可关', T.readSiteTrackSkip(), false);
+T.writeSiteTrackSkip(true);
+eq('网页字幕覆盖层默认开', T.readInpageOverlay(), true);
+T.writeInpageOverlay(false);
+eq('网页字幕覆盖层可关', T.readInpageOverlay(), false);
+T.writeInpageOverlay(true);
+
+console.log('\n== 任意字幕轨检测（不限中文、不限 mode）==');
+const trackVideo = (tracks) => ({ textTracks: tracks, querySelectorAll: () => [] });
+eq('英文字幕轨也算站点字幕',
+    T.hasSiteSubtitle(trackVideo([{ kind: 'subtitles', language: 'en', mode: 'showing' }])), true);
+eq('captions 轨也算',
+    T.hasSiteSubtitle(trackVideo([{ kind: 'captions', mode: 'hidden' }])), true);
+eq('disabled 的轨不算看得见',
+    T.hasSiteSubtitle(trackVideo([{ kind: 'subtitles', mode: 'disabled' }])), false);
+eq('非字幕轨不算（metadata）',
+    T.hasSiteSubtitle(trackVideo([{ kind: 'metadata', mode: 'showing' }])), false);
+eq('没有轨且没有 DOM 字幕 → false', T.hasSiteSubtitle(trackVideo([])), false);
+eq('中文轨判定仍保留',
+    T.hasChineseTrack(trackVideo([{ kind: 'subtitles', language: 'zh-CN', mode: 'showing' }])), true);
+eq('英文轨不被旧的中文字幕判定命中',
+    T.hasChineseTrack(trackVideo([{ kind: 'subtitles', language: 'en', mode: 'showing' }])), false);
+
+console.log('\n== 可见 DOM 字幕检测 ==');
+// 临时替换 querySelectorAll：测可见文本、空文本、零尺寸、自有覆盖层四类
+const realQueryAll = globalThis.document.querySelectorAll;
+const domEl = (opts) => ({
+    textContent: opts.text || '',
+    offsetWidth: opts.w === undefined ? 100 : opts.w,
+    offsetHeight: opts.h === undefined ? 20 : opts.h,
+    getBoundingClientRect: () => ({ width: opts.w === undefined ? 100 : opts.w, height: opts.h === undefined ? 20 : opts.h }),
+    hasAttribute: () => Boolean(opts.own),
+});
+globalThis.document.querySelectorAll = () => [domEl({ text: '站点自绘字幕' })];
+eq('可见的字幕 div 被识别', T.hasSiteSubtitle(null), true);
+globalThis.document.querySelectorAll = () => [domEl({ text: '' })];
+eq('空文本不算字幕', T.hasSiteSubtitle(null), false);
+globalThis.document.querySelectorAll = () => [domEl({ text: '字幕', w: 0, h: 0 })];
+eq('零尺寸（隐藏）不算字幕', T.hasSiteSubtitle(null), false);
+globalThis.document.querySelectorAll = () => [domEl({ text: '我方字幕', own: true })];
+eq('脚本自己的覆盖层不算站点字幕', T.hasSiteSubtitle(null), false);
+globalThis.document.querySelectorAll = realQueryAll;
+
+console.log('\n== 网页覆盖层字幕匹配 ==');
+const overlayCues = [{ start: 1, end: 3, text: '第一句' }, { start: 3, end: 5, text: '第二句' }];
+eq('命中区间返回文本', T.cueTextAtTime(overlayCues, 2), '第一句');
+eq('第二区间返回第二句', T.cueTextAtTime(overlayCues, 4), '第二句');
+eq('区间外返回空', T.cueTextAtTime(overlayCues, 6), '');
+eq('NaN 时间返回空', T.cueTextAtTime(overlayCues, NaN), '');
 
 console.log('\n== 结果 ==');
 console.log('  pass=' + pass + '  fail=' + fail);

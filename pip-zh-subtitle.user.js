@@ -4,10 +4,10 @@
 // @author       lingyuncrystal
 // @license      MIT
 // @icon         data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAADhlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAQKADAAQAAAABAAAAQAAAAABlmWCKAAADf0lEQVR4Ae1bP28TMRR/tigTCxJqSReaioopUQUViAGmDkggtg5IXRDwHfgI/Q78W5AY2BADQycYEChFVcqCGjWwNKJCYmFqJJv37mLHvdylbprk7Dt78fn52X6/n599jnMPIKRyM8BOAJ9VqrVbTLB7krOb2G4JG58HYGdP0McEVOWhBPiLHe8yIT9LLt932jufsIzi45MNAXz+Uv0hcP4Uu7t8fJdOaLRAiI39X81XaI0YZtFQAi5U61dmgL9GpZVhnbhahy7Q6IJY/9Nu/siyMZOAykL9DjD2lgE7l9XYB7kE+Q+kXOv8bH5IszeVAALPGH+HDWbSGnko60op7qeRMEBA7Pas4fvMJyeJPKELciW5HHhCkcdr3m+3T2CKijShhA0LRzAfKdBu7+uGlwY6KSNs0RvNqDhjPLPeq84Q9R9nry7C7LXFvsDhp4OtPTj4tpduYfw6f4mV0TlBE3BxoXYbhZnveQJfe7Ka3qlj0h3YzCYAMdKBDg9LH8lsvQS4ZHcdwzExc+g0qzrXHkDH24FXgtJK5ORev9HNXEpz6KG0TG1S7ygfqWoCsLRk05h0CPz3Z5u26lPSW7UmAA3SWPUSwNnHHzblSCZWTUD+v+qmSX7/F6xBwDQNcGesQIA7c5GPJcED8uHdnVGDB7gzF/lYEjwgH97dGTV4gDtzkY8lwQPy4d2dUYMHuDMX+Vhi3ghZW0DXTwBuXZDGNllD0IojERBdkVvev+mRHH0o/R5g7QH0ZwPdt/uQyFbbZE8AXoVn/ttiO5qDeqVfAoEAB71yqiaV3gOsN8Fh0/Lg68aw6onVvblOH66dLpXeAwIBp3Mg/1vrTwLmq8tWn5b6DzlGsN/ejrCHJVCUGR0Vh+EB8nDUTvxr18eqCcANgD45L0UysZoHoV1EPzcuBsZ9OBrHocfARlijpD2Agg2UsOi5iVUTQJEWRQeu8JlYNQG9MJOWUipw3uphjSDqgxCV8EPiR/i98PMCg8cAGvEYQ2leKIxHCEAhr1SXv6DQyxAZBSorx92/0Wlv38B6oXT0EugJBMXYRGEmSqMgeRwwIdYRjgZP0JIEQBRRgTE2WNclhYIkDBaRa8loEcI2QAAJKbaGYmyK4AmEISteKJMARQLF2NC6obKPiWwnDGnBUgpPchNUcjMvb+CkyQI+M4oqocCKIoXOJjCGYukY+A/YWQJyZatFNgAAAABJRU5ErkJggg==
-// @version      0.4.6
+// @version      0.4.7
 // @updateURL    https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
-// @description  视频没有中文字幕时，按番号自动从字幕库取简体中文 SRT，挂成 TextTrack；浏览器悬浮窗 / 画中画会自动显示（已在 iOS Alook 悬浮播放实测通过）
+// @description  视频没有中文字幕时，按番号自动从字幕库取简体中文 SRT；网页播放器与悬浮窗 / 画中画都会显示（已在 iOS Alook 悬浮播放实测通过）。站点自带字幕时默认不重复获取，可在菜单手动开启
 // @match        *://*/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setValue
@@ -41,6 +41,10 @@
     const OFFSET_SNAP_TOLERANCE_SEC = 6;
     // 字幕挂载后是否自动估算并套用偏差（默认开启，可在菜单里关）
     const AUTO_ESTIMATE_KEY = CACHE_PREFIX + 'autoEstimate';
+    // 站点自带字幕时是否跳过自动获取（默认开启，可在菜单里关）
+    const SITE_TRACK_SKIP_KEY = CACHE_PREFIX + 'siteTrackSkip';
+    // 是否在网页主播放器上叠加一层 DOM 字幕（默认开启，可在菜单里关）
+    const INPAGE_OVERLAY_KEY = CACHE_PREFIX + 'inpageOverlay';
     // 后台等片长就绪的最长轮询：60 × 500ms = 30s
     const AUTO_ESTIMATE_WAIT_TRIES = 60;
     const AUTO_ESTIMATE_WAIT_MS = 500;
@@ -93,6 +97,8 @@
         pendingEstimate: null, // 面板上「估算但还没确认应用」的结果
         durationWait: null,    // 等待片长加载的轮询句柄（估算按钮用）
         autoEstimateTimer: 0,  // 字幕挂载后自动估算的轮询句柄
+        overlayTimer: 0,       // 网页主播放器字幕覆盖层的刷新句柄
+        overlayCues: [],       // 覆盖层当前使用的（已带偏移的）cue 列表
     };
 
     /* ===== 模块 1：通用工具 ===== */
@@ -427,6 +433,8 @@
     /* ===== 模块 6：字幕轨道注入 ===== */
 
     const OWN_TRACK_ATTR = 'data-pip-zh-sub-track';
+    // 网页字幕覆盖层 / 检测时用来排除自己插的 DOM 节点
+    const OWN_OVERLAY_ATTR = 'data-pip-zh-sub-overlay';
     const BLOB_TRACK_TIMEOUT_MS = 6000;   // 慢网络/大字幕文件留出余量
     const CUES_WAIT_MS = 1500;            // 插入后等待 cues 填充的上限
 
@@ -475,6 +483,64 @@
             const label = String(track.label || '');
             if (/^zh/.test(lang)) return true;
             if (/中文|简体|繁体|中字|chinese|chs|cht/i.test(label)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 站点是否已经有「网页上看得见」的字幕。
+     * 用户的要求是「只要网页上能看到字幕就默认不获取」，所以判定范围比 hasChineseTrack 更宽：
+     *   1) 任意语言、任意 mode 的非本脚本字幕轨（disabled 除外——关掉的不算看得见）；
+     *   2) 页面上可见的 DOM 字幕容器（很多站点用 div 自绘字幕，不走 TextTrack）。
+     *
+     * 硬字幕（直接烧进画面）无法从页面结构判断，这种情况只能靠用户手动 force 挂载——
+     * 在自己的页面上无法读取视频像素，如实留作已知限制。
+     *
+     * 注意排除本脚本插入的轨与覆盖层，否则挂载后自查会永远返回「有字幕」，脚本自我禁用。
+     */
+    function hasSiteSubtitle(video) {
+        // 1) 任意字幕 / 字幕说明轨
+        if (video && video.textTracks) {
+            const own = collectOwnTracks(video);
+            for (const track of video.textTracks) {
+                if (own.has(track)) continue;
+                const kind = String(track.kind || '').toLowerCase();
+                if (kind !== 'subtitles' && kind !== 'captions') continue;
+                if (track.mode === 'disabled') continue;   // 明确关闭的轨不算「看得见」
+                return true;
+            }
+        }
+        // 2) 页面上可见的 DOM 字幕容器
+        return hasVisibleDomSubtitle();
+    }
+
+    /** DOM 字幕容器启发式：class/id 命中字幕关键词 + 有可见文本 + 实际展开尺寸。 */
+    function hasVisibleDomSubtitle() {
+        if (typeof document.querySelectorAll !== 'function') return false;
+        const selector = '[class*="subtitle" i],[id*="subtitle" i],' +
+            '[class*="caption" i],[id*="caption" i],' +
+            '[class*="字幕"],[id*="字幕"],[class*="ass" i],[id*="ass" i]';
+        let nodes;
+        try { nodes = document.querySelectorAll(selector); } catch (err) { return false; }
+        for (const el of nodes) {
+            if (!el || typeof el !== 'object') continue;
+            try {
+                if (el.hasAttribute && el.hasAttribute(OWN_OVERLAY_ATTR)) continue;
+                const text = String(el.textContent || '').trim();
+                if (!text) continue;
+                // 有尺寸才算展开（display:none 的元素 offsetWidth/Height 为 0）
+                if (typeof el.offsetWidth === 'number' && typeof el.offsetHeight === 'number' &&
+                    el.offsetWidth <= 0 && el.offsetHeight <= 0) continue;
+                if (typeof el.getBoundingClientRect === 'function') {
+                    const rect = el.getBoundingClientRect();
+                    if (rect && rect.width <= 0 && rect.height <= 0) continue;
+                }
+                const style = typeof window !== 'undefined' && window.getComputedStyle
+                    ? window.getComputedStyle(el) : null;
+                if (style && (style.display === 'none' || style.visibility === 'hidden' ||
+                    style.opacity === '0')) continue;
+                return true;
+            } catch (err) { /* 单个元素判定失败就跳过，不影响整体 */ }
         }
         return false;
     }
@@ -789,6 +855,125 @@
         return { channel: 'none', count: 0, offset };
     }
 
+    /* ===== 模块 6b：网页主播放器 DOM 字幕覆盖层 ===== */
+
+    /*
+     * 悬浮窗走 blob <track src>，但网页里的主播放器常常是站点自绘的（hls.js / video.js 等），
+     * 不渲染原生 textTrack，所以字幕只在小窗可见、网页上不显示。
+     * 这里在网页 <video> 上方叠一层绝对定位的 DOM 字幕：按 currentTime 匹配已带偏移的 cue。
+     * 覆盖层只在页面里，不进悬浮窗，两者互补；若某浏览器原生已在网页渲染导致双重字幕，
+     * 可在菜单里关掉覆盖层（开关默认开）。
+     */
+    const OVERLAY_STYLE_ID = 'pip-zh-sub-overlay-style';
+    const OVERLAY_TEXT_ID = 'pip-zh-sub-overlay-text';
+    const OVERLAY_REFRESH_MS = 200;   // 覆盖层位置/字幕刷新间隔
+
+    function ensureOverlayStyle() {
+        if (document.getElementById(OVERLAY_STYLE_ID)) return;
+        const style = document.createElement('style');
+        style.id = OVERLAY_STYLE_ID;
+        style.textContent = [
+            '#' + OVERLAY_TEXT_ID + '{',
+            'position:absolute;left:0;right:0;bottom:8%;z-index:1;',
+            'margin:0 auto;padding:0 6%;box-sizing:border-box;pointer-events:none;',
+            'text-align:center;font:600 clamp(15px,3.4vw,34px)/1.35 -apple-system,"PingFang SC",sans-serif;',
+            'color:#fff;white-space:pre-line;word-break:break-word;',
+            'text-shadow:0 1px 3px #000,0 0 6px rgba(0,0,0,.9),1px 0 2px #000,-1px 0 2px #000;',
+            'display:none}',
+        ].join('');
+        (document.head || document.documentElement).appendChild(style);
+    }
+
+    function getOverlayTextEl() {
+        let el = document.getElementById(OVERLAY_TEXT_ID);
+        if (el) return el;
+        ensureOverlayStyle();
+        el = document.createElement('div');
+        el.id = OVERLAY_TEXT_ID;
+        el.setAttribute(OWN_OVERLAY_ATTR, '1');
+        el.style.display = 'none';
+        (document.body || document.documentElement).appendChild(el);
+        return el;
+    }
+
+    /** 找到此刻应该显示的字幕文本（取结束时间最晚的一条，覆盖叠加区间）。 */
+    function cueTextAtTime(cues, time) {
+        let text = '';
+        if (!Number.isFinite(time)) return text;
+        for (const cue of cues) {
+            if (time >= cue.start && time < cue.end) text = cue.text;
+        }
+        return text;
+    }
+
+    /** 定位覆盖层到 video 的实际可视区域；全屏时以视口为准。 */
+    function positionOverlayText(el, video) {
+        let box;
+        try {
+            box = video && typeof video.getBoundingClientRect === 'function'
+                ? video.getBoundingClientRect() : null;
+        } catch (err) { box = null; }
+        const host = document.fullscreenElement || document.webkitFullscreenElement;
+        if (host) {
+            // 全屏：把字幕挂到全屏容器内，坐标按视口算
+            if (el.parentNode !== host) {
+                try { host.appendChild(el); } catch (err) { /* 忽略 */ }
+            }
+            el.style.position = 'fixed';
+            el.style.left = '0';
+            el.style.width = '100vw';
+            el.style.top = '0';
+            el.style.height = '100vh';
+            return;
+        }
+        if (!box || box.width <= 0 || box.height <= 0) {
+            el.style.display = 'none';
+            return false;
+        }
+        if (el.parentNode !== (document.body || document.documentElement)) {
+            (document.body || document.documentElement).appendChild(el);
+        }
+        el.style.position = 'fixed';
+        el.style.left = box.left + 'px';
+        el.style.top = box.top + 'px';
+        el.style.width = box.width + 'px';
+        el.style.height = box.height + 'px';
+        return true;
+    }
+
+    /** 启动/刷新网页覆盖层的定时循环（幂等）。cue 用已带偏移的结果。 */
+    function startInpageOverlay(cues) {
+        if (!readInpageOverlay()) {
+            stopInpageOverlay();
+            return;
+        }
+        state.overlayCues = cues || [];
+        if (state.overlayTimer) return;   // 已在跑，换引用即可
+        state.overlayTimer = setInterval(() => {
+            const video = state.lastVideo || pickMainVideo();
+            if (!video) return;
+            const el = getOverlayTextEl();
+            if (!positionOverlayText(el, video)) return;
+            const text = cueTextAtTime(state.overlayCues, video.currentTime || 0);
+            if (text) {
+                el.textContent = text;
+                el.style.display = 'block';
+            } else {
+                el.textContent = '';
+                el.style.display = 'none';
+            }
+        }, OVERLAY_REFRESH_MS);
+    }
+
+    function stopInpageOverlay() {
+        if (state.overlayTimer) {
+            clearInterval(state.overlayTimer);
+            state.overlayTimer = 0;
+        }
+        const el = document.getElementById(OVERLAY_TEXT_ID);
+        if (el) el.style.display = 'none';
+    }
+
     /* ===== 模块 7：缓存 ===== */
 
     function readCache(code) {
@@ -998,6 +1183,24 @@
         gmSet(AUTO_ESTIMATE_KEY, Boolean(on));
     }
 
+    /** 站点自带字幕跳过开关：默认开启，用户可关。 */
+    function readSiteTrackSkip() {
+        return gmGet(SITE_TRACK_SKIP_KEY, true) !== false;
+    }
+
+    function writeSiteTrackSkip(on) {
+        gmSet(SITE_TRACK_SKIP_KEY, Boolean(on));
+    }
+
+    /** 网页主播放器 DOM 字幕覆盖层开关：默认开启，用户可关。 */
+    function readInpageOverlay() {
+        return gmGet(INPAGE_OVERLAY_KEY, true) !== false;
+    }
+
+    function writeInpageOverlay(on) {
+        gmSet(INPAGE_OVERLAY_KEY, Boolean(on));
+    }
+
     /**
      * 字幕挂载成功后调用：自动按片长估算偏差并应用，免去手动点两次。
      *
@@ -1073,8 +1276,13 @@
             return false;
         }
 
-        if (!force && hasChineseTrack(video)) {
-            log('播放器已有中文字幕轨，按约定不处理');
+        if (!force && readSiteTrackSkip() && hasSiteSubtitle(video)) {
+            log('播放器/网页已有字幕，按约定不自动获取' +
+                '（可在菜单关闭「站点字幕跳过」，或用「立刻搜索并挂载」手动开启）');
+            if (isAutoHost() || readHostWhitelist().includes(location.hostname)) {
+                toast('检测到站点已有字幕，已跳过自动获取；' +
+                    '想强制挂中文字幕可用菜单「立刻搜索并挂载中文字幕」', 4200);
+            }
             state.attached = true;
             return true;
         }
@@ -1120,9 +1328,12 @@
             const suffix = result.channel === 'cue' ? '［降级通道：悬浮窗可能不显示］' : '';
             const effectiveOffset = result.offset || 0;
             const offsetNote = effectiveOffset ? '，延迟 ' + formatOffset(effectiveOffset) : '';
+            // 网页主播放器叠加 DOM 字幕（cue 已平移到实际生效的偏移）
+            const overlayCues = shiftCues(cues, effectiveOffset);
+            startInpageOverlay(overlayCues);
             toast('已挂载中文字幕 ' + result.count + ' 条（' + code +
                   (fromCache ? '，来自缓存' : '') + offsetNote + '）' + suffix +
-                  '，现在起悬浮窗即可显示', 4600);
+                  '，网页播放器与悬浮窗均可显示', 4600);
             log('挂载成功', code, result.channel, result.count, '条');
             // 获取字幕后自动估算并套用偏差：片长还没就绪时内部会后台轮询等待
             autoEstimateAndApply(code, video, cues, offset);
@@ -1236,6 +1447,23 @@
             toast('片长自动校准已' + (on ? '开启：下次挂载字幕后会自动估算并套用偏差' :
                 '关闭：以后只挂载字幕，不自动改偏差'), 3600);
         });
+        GM_registerMenuCommand('站点已有字幕则跳过：' + (readSiteTrackSkip() ? '开（点此关闭）' : '关（点此开启）'), () => {
+            const on = !readSiteTrackSkip();
+            writeSiteTrackSkip(on);
+            toast(on ? '已开启「站点字幕跳过」：网页已有字幕时不再自动获取（菜单仍可手动挂载）' :
+                '已关闭：即使站点有字幕也会自动挂中文字幕（可能出现双重字幕）', 4000);
+        });
+        GM_registerMenuCommand('网页播放器字幕：' + (readInpageOverlay() ? '开（点此关闭）' : '关（点此开启）'), () => {
+            const on = !readInpageOverlay();
+            writeInpageOverlay(on);
+            if (on) {
+                startInpageOverlay(state.overlayCues);
+            } else {
+                stopInpageOverlay();
+            }
+            toast(on ? '网页主播放器字幕已开启：字幕会叠在视频画面上' :
+                '网页主播放器字幕已关闭：只保留悬浮窗字幕', 3600);
+        });
         GM_registerMenuCommand('在本站常驻启用 / 取消', toggleHostWhitelist);
         GM_registerMenuCommand('显示诊断信息', () => {
             const video = pickMainVideo();
@@ -1248,6 +1476,9 @@
                 '视频：' + (video ? '找到' : '无'),
                 '轨道数：' + (video && video.textTracks ? video.textTracks.length : 0),
                 '已有中文轨：' + (video ? (hasChineseTrack(video) ? '是' : '否') : '-'),
+                '站点已有字幕：' + (video ? (hasSiteSubtitle(video) ? '是' : '否') : '-'),
+                '字幕跳过开关：' + (readSiteTrackSkip() ? '开' : '关'),
+                '网页字幕开关：' + (readInpageOverlay() ? '开' : '关'),
                 '已挂载：' + (state.attached ? '是' : '否'),
                 '延迟：' + formatOffset(readOffset(code || '', video)),
                 '通道：' + (state.lastChannel || '未注入'),
@@ -1517,6 +1748,8 @@
         }
         const clamped = wanted !== (result.offset || 0);
         state.plannedOffset = result.offset || 0;
+        // 网页覆盖层换成新的偏移（无需重新下载/解析）
+        startInpageOverlay(shiftCues(cues, result.offset || 0));
         refreshPanel();
         nudgeSeek(video);
         if (clamped) {
@@ -1570,6 +1803,7 @@
         removeOwnTracks(video);
         const result = await injectSubtitle(video, state.lastSrt, cues, wanted);
         state.lastOffset = code ? writeOffset(code, result.offset || 0, video) : (result.offset || 0);
+        if (result.channel !== 'none') startInpageOverlay(shiftCues(cues, result.offset || 0));
         nudgeSeek(video);
         if (!wasPaused && video.paused) {
             try { await video.play(); } catch (err) { log('恢复播放失败', err); }
