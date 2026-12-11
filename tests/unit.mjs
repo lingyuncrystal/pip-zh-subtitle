@@ -26,7 +26,7 @@ function buildTestCopy() {
         normalizeCode, extractCodeFromText, parseSrt, decodeBytes,
         pickBestEntry, pickSimplifiedSrt, hasChineseTrack, toSiteAbsolute,
         srtToVtt, applyOffsetToVtt, shiftCues, formatVttTimestamp,
-        readOffset, writeOffset, formatOffset,
+        readOffset, writeOffset, formatOffset, offsetScopeKey, estimateOffsetFromDuration,
         srtToVtt,
     };
 `;
@@ -178,6 +178,38 @@ eq('不污染其他番号', T.readOffset('TEST-002'), 0);
 eq('格式化：无偏移', T.formatOffset(0), '0s（无偏移）');
 eq('格式化：推后', T.formatOffset(1.5), '+1.5s（字幕推后）');
 eq('格式化：提前', T.formatOffset(-2), '-2s（字幕提前）');
+
+console.log('\n== 分片源偏移 ==');
+const videoA = { duration: 1200, videoWidth: 1920, videoHeight: 1080 };
+const videoB = { duration: 1260, videoWidth: 1280, videoHeight: 720 };
+eq('不同片源 key 不同',
+    T.offsetScopeKey('TEST-001', videoA) !== T.offsetScopeKey('TEST-001', videoB), true);
+eq('同片源 key 稳定（片长 4s 舍入误差内）',
+    T.offsetScopeKey('TEST-001', videoA) ===
+    T.offsetScopeKey('TEST-001', { duration: 1204, videoWidth: 1920, videoHeight: 1080 }), true);
+T.writeOffset('TEST-SCOPE', 2.5, videoA);
+eq('片源 A 写入', T.readOffset('TEST-SCOPE', videoA), 2.5);
+eq('片源 B 不串值', T.readOffset('TEST-SCOPE', videoB), 0);
+T.writeOffset('TEST-SCOPE', -1.5, videoB);
+eq('片源 B 独立写入', T.readOffset('TEST-SCOPE', videoB), -1.5);
+eq('片源 A 不受影响', T.readOffset('TEST-SCOPE', videoA), 2.5);
+GM_setValue('pip-zh-sub/v1/offset/TEST-LEGACY', 3.5);
+eq('旧 key 仍可兜底读取', T.readOffset('TEST-LEGACY', videoA), 3.5);
+T.writeOffset('TEST-LEGACY', 0, videoA);
+eq('重置会清掉旧 key，不会被旧值复活', T.readOffset('TEST-LEGACY', videoA), 0);
+
+console.log('\n== 片长估算 ==');
+const estCues = [{ start: 0, end: 600, text: '测试' }];
+const r1 = T.estimateOffsetFromDuration(estCues, { duration: 604 });
+eq('片尾差接近典型值 → 不偏移', r1.offset, 0);
+eq('判定为高置信', r1.level, 'high');
+const r2 = T.estimateOffsetFromDuration(estCues, { duration: 664 });
+eq('片尾差 64s → 吸附到 +60s', r2.offset, 60);
+eq('判定为中等置信', r2.level, 'medium');
+const r3 = T.estimateOffsetFromDuration(estCues, { duration: 1000 });
+eq('无规律时低置信', r3.level, 'low');
+eq('片长未就绪不可估算', T.estimateOffsetFromDuration(estCues, { duration: NaN }).ok, false);
+eq('没有字幕不可估算', T.estimateOffsetFromDuration([], { duration: 600 }).ok, false);
 
 console.log('\n== 结果 ==');
 console.log('  pass=' + pass + '  fail=' + fail);

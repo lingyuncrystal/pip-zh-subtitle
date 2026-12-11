@@ -4,7 +4,7 @@
 // @author       lingyuncrystal
 // @license      MIT
 // @icon         data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAADhlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAQKADAAQAAAABAAAAQAAAAABlmWCKAAADf0lEQVR4Ae1bP28TMRR/tigTCxJqSReaioopUQUViAGmDkggtg5IXRDwHfgI/Q78W5AY2BADQycYEChFVcqCGjWwNKJCYmFqJJv37mLHvdylbprk7Dt78fn52X6/n599jnMPIKRyM8BOAJ9VqrVbTLB7krOb2G4JG58HYGdP0McEVOWhBPiLHe8yIT9LLt932jufsIzi45MNAXz+Uv0hcP4Uu7t8fJdOaLRAiI39X81XaI0YZtFQAi5U61dmgL9GpZVhnbhahy7Q6IJY/9Nu/siyMZOAykL9DjD2lgE7l9XYB7kE+Q+kXOv8bH5IszeVAALPGH+HDWbSGnko60op7qeRMEBA7Pas4fvMJyeJPKELciW5HHhCkcdr3m+3T2CKijShhA0LRzAfKdBu7+uGlwY6KSNs0RvNqDhjPLPeq84Q9R9nry7C7LXFvsDhp4OtPTj4tpduYfw6f4mV0TlBE3BxoXYbhZnveQJfe7Ka3qlj0h3YzCYAMdKBDg9LH8lsvQS4ZHcdwzExc+g0qzrXHkDH24FXgtJK5ORev9HNXEpz6KG0TG1S7ygfqWoCsLRk05h0CPz3Z5u26lPSW7UmAA3SWPUSwNnHHzblSCZWTUD+v+qmSX7/F6xBwDQNcGesQIA7c5GPJcED8uHdnVGDB7gzF/lYEjwgH97dGTV4gDtzkY8lwQPy4d2dUYMHuDMX+Vhi3ghZW0DXTwBuXZDGNllD0IojERBdkVvev+mRHH0o/R5g7QH0ZwPdt/uQyFbbZE8AXoVn/ttiO5qDeqVfAoEAB71yqiaV3gOsN8Fh0/Lg68aw6onVvblOH66dLpXeAwIBp3Mg/1vrTwLmq8tWn5b6DzlGsN/ejrCHJVCUGR0Vh+EB8nDUTvxr18eqCcANgD45L0UysZoHoV1EPzcuBsZ9OBrHocfARlijpD2Agg2UsOi5iVUTQJEWRQeu8JlYNQG9MJOWUipw3uphjSDqgxCV8EPiR/i98PMCg8cAGvEYQ2leKIxHCEAhr1SXv6DQyxAZBSorx92/0Wlv38B6oXT0EugJBMXYRGEmSqMgeRwwIdYRjgZP0JIEQBRRgTE2WNclhYIkDBaRa8loEcI2QAAJKbaGYmyK4AmEISteKJMARQLF2NC6obKPiWwnDGnBUgpPchNUcjMvb+CkyQI+M4oqocCKIoXOJjCGYukY+A/YWQJyZatFNgAAAABJRU5ErkJggg==
-// @version      0.4.3
+// @version      0.4.4
 // @updateURL    https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @downloadURL  https://raw.githubusercontent.com/lingyuncrystal/pip-zh-subtitle/main/pip-zh-subtitle.user.js
 // @description  视频没有中文字幕时，按番号自动从字幕库取简体中文 SRT，挂成 TextTrack；浏览器悬浮窗 / 画中画会自动显示（已在 iOS Alook 悬浮播放实测通过）
@@ -33,6 +33,12 @@
     const CACHE_TTL_MS = 30 * 24 * 3600 * 1000;
 
     const SUB_SOURCE_BASE = 'https://www.subtitlecat.com';
+
+    // 按片长估算偏差时，认为字幕末条之后通常还会剩这么长（片尾/ED）
+    const OFFSET_TYPICAL_TAIL_SEC = 4;
+    // 常见片头/删减长度（秒）；估算结果靠近这些值时吸附过去，避免 62.3s 这种假精确
+    const OFFSET_SNAP_CANDIDATES = [10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 300, 480, 600];
+    const OFFSET_SNAP_TOLERANCE_SEC = 6;
 
     // 自动生效的站点：这些站点的视频页几乎都有番号，命中即自动跑
     const AUTO_HOSTS = [
@@ -79,6 +85,7 @@
         plannedOffset: 0,    // 面板上正在显示、尚未落到轨上的偏移值
         liveTimer: 0,        // 实时应用的防抖定时器
         panelEl: null,       // 常驻调节面板
+        pendingEstimate: null, // 面板上「估算但还没确认应用」的结果
     };
 
     /* ===== 模块 1：通用工具 ===== */
@@ -796,28 +803,127 @@
     }
 
     /**
-     * 时间轴偏移按番号持久化（单位秒，正数=字幕推后）。
-     * 不同片源（4K / HD / 破解版）时长不一致，同一番号的偏移基本固定，
-     * 所以按番号记住，下次进同一片不用重调。
+     * 时间轴偏移的存储范围（单位秒，正数=字幕推后）。
+     *
+     * v0.4.4 起 key 从「按番号」扩成「番号 + 站点 + 片长分桶 + 分辨率」：
+     * 同一番号在 GetAV / MissAV 上的片头长度可能不同，4K 与 HD 也可能是不同片源，
+     * 各自记住自己的偏差才是真正的「自动套用」。老 key 仍作为兜底读取，平滑升级。
      */
-    function readOffset(code) {
-        const value = Number(gmGet(CACHE_PREFIX + 'offset/' + code, 0));
-        return Number.isFinite(value) ? value : 0;
+    function offsetScopeKey(code, video) {
+        const host = String(location.hostname || 'unknown').replace(/^www\./, '');
+        let bucket = 'unknown';
+        let resolution = '0x0';
+        if (video) {
+            const duration = Number(video.duration);
+            if (Number.isFinite(duration) && duration > 0) {
+                bucket = String(Math.round(duration / 10) * 10);   // 10 秒分桶，容忍元数据 rounding
+            }
+            const width = Number(video.videoWidth) || 0;
+            const height = Number(video.videoHeight) || 0;
+            if (width && height) resolution = width + 'x' + height;
+        }
+        return 'offset/' + (code || '') + '/' + host + '/' + bucket + '/' + resolution;
     }
 
-    function writeOffset(code, seconds) {
+    function legacyOffsetKey(code) {
+        return CACHE_PREFIX + 'offset/' + (code || '');
+    }
+
+    function readOffset(code, video) {
+        if (!code) return 0;
+        const scoped = gmGet(CACHE_PREFIX + offsetScopeKey(code, video), null);
+        if (scoped !== null && scoped !== undefined) {
+            const value = Number(scoped);
+            return Number.isFinite(value) ? value : 0;
+        }
+        // 升级前的旧数据：没有新 key 时继续生效
+        const legacy = Number(gmGet(legacyOffsetKey(code), 0));
+        return Number.isFinite(legacy) ? legacy : 0;
+    }
+
+    function writeOffset(code, seconds, video) {
         const rounded = Math.round(seconds * 10) / 10;   // 0.1 秒精度足够
+        const key = CACHE_PREFIX + offsetScopeKey(code, video);
         if (!rounded) {
-            gmDelete(CACHE_PREFIX + 'offset/' + code);
+            gmDelete(key);
+            // 同时清掉旧 key：否则「重置」后又被旧值复活
+            gmDelete(legacyOffsetKey(code));
             return 0;
         }
-        gmSet(CACHE_PREFIX + 'offset/' + code, rounded);
+        gmSet(key, rounded);
         return rounded;
     }
 
     function formatOffset(seconds) {
         if (!seconds) return '0s（无偏移）';
         return (seconds > 0 ? '+' : '') + seconds + 's（字幕' + (seconds > 0 ? '推后' : '提前') + '）';
+    }
+
+    /**
+     * 按片长给一个「估算」偏差，不静默应用。
+     *
+     * 思路：字幕末条通常结束在片尾/ED 前几秒。若当前视频比这个结束点长出一截，
+     * 多出来的部分最可能是片头/预告（也可能是别的剪辑，所以只当建议）。
+     * 片尾差接近常见片头长度时吸附到整数值，避免 62.3s 这种假精确。
+     */
+    function estimateOffsetFromDuration(cues, video) {
+        const result = { ok: false, offset: 0, level: 'none', note: '', raw: 0 };
+        const list = Array.isArray(cues) ? cues : [];
+        if (!list.length) {
+            result.note = '字幕还没解析出来';
+            return result;
+        }
+        const target = video || state.lastVideo || pickMainVideo();
+        if (!target) {
+            result.note = '没找到视频';
+            return result;
+        }
+        const duration = Number(target.duration);
+        if (!Number.isFinite(duration) || duration <= 0) {
+            result.note = '片长还没准备好（等视频元数据加载后再试）';
+            return result;
+        }
+        let lastEnd = -Infinity;
+        for (const cue of list) {
+            const end = Number(cue && cue.end);
+            if (Number.isFinite(end) && end > lastEnd) lastEnd = end;
+        }
+        if (!Number.isFinite(lastEnd)) {
+            result.note = '字幕时间解析失败';
+            return result;
+        }
+
+        const raw = duration - lastEnd;             // = 偏差 + 常见片尾长度
+        result.raw = raw;
+        const guess = raw - OFFSET_TYPICAL_TAIL_SEC;
+
+        let best = 0;
+        let bestDiff = Infinity;
+        const candidates = [0].concat(OFFSET_SNAP_CANDIDATES);
+        for (const base of candidates) {
+            const values = base === 0 ? [0] : [base, -base];
+            for (const value of values) {
+                const diff = Math.abs(guess - value);
+                if (diff < bestDiff) { bestDiff = diff; best = value; }
+            }
+        }
+        const snapped = bestDiff <= OFFSET_SNAP_TOLERANCE_SEC ? best : guess;
+        let offset = clampOffset(snapped);
+
+        if (raw > -3 && raw < 12) {
+            offset = 0;
+            result.level = 'high';
+            result.note = '片尾差 ' + raw.toFixed(1) + 's，接近常见片尾长度，没发现明显片头差';
+        } else if (bestDiff <= OFFSET_SNAP_TOLERANCE_SEC && Math.abs(offset) >= 10) {
+            result.level = 'medium';
+            result.note = '片尾差 ' + raw.toFixed(1) + 's，按常见片头长度估为 ' + formatOffset(offset);
+        } else {
+            result.level = 'low';
+            result.note = '片尾差 ' + raw.toFixed(1) + 's，规律不明确，估算仅供参考';
+        }
+        result.ok = true;
+        result.offset = offset;
+        return result;
     }
 
     /* ===== 模块 8：主流程 ===== */
@@ -865,7 +971,7 @@
                 toast('字幕解析为空，格式可能不受支持');
                 return false;
             }
-            const offset = readOffset(code);
+            const offset = readOffset(code, video);
             const result = await injectSubtitle(video, srt, cues, offset);
             if (result.channel === 'none') {
                 toast('字幕挂载失败（两种通道都没成功）', 4000);
@@ -877,7 +983,7 @@
             state.lastCode = code;
             state.lastSrt = srt;
             state.lastVideo = video;
-            state.lastOffset = offset;
+            state.lastOffset = result.offset || 0;
             const suffix = result.channel === 'cue' ? '［降级通道：悬浮窗可能不显示］' : '';
             const effectiveOffset = result.offset || 0;
             const offsetNote = effectiveOffset ? '，延迟 ' + formatOffset(effectiveOffset) : '';
@@ -1002,7 +1108,7 @@
                 '轨道数：' + (video && video.textTracks ? video.textTracks.length : 0),
                 '已有中文轨：' + (video ? (hasChineseTrack(video) ? '是' : '否') : '-'),
                 '已挂载：' + (state.attached ? '是' : '否'),
-                '延迟：' + formatOffset(readOffset(code || '')),
+                '延迟：' + formatOffset(readOffset(code || '', video)),
                 '通道：' + (state.lastChannel || '未注入'),
                 '忙：' + (state.busy ? '是' : '否'),
                 '最近错误：' + (state.lastError || '无'),
@@ -1018,8 +1124,9 @@
     // 一档一档点着调非常难用。面板常驻，支持拖动连续调、长按连发、改完立刻重挂。
     const PANEL_STYLE_ID = 'pip-zh-sub-panel-style';
     const PANEL_POS_KEY = CACHE_PREFIX + 'panelPos';   // 记住面板被拖到哪儿，下次抬起就在原位
-    const OFFSET_MIN = -30;
-    const OFFSET_MAX = 30;
+    // v0.4.4 放宽到 ±10 分钟：不同片源的片头差可能到 90/120s，±30s 不够用。
+    const OFFSET_MIN = -600;
+    const OFFSET_MAX = 600;
     const OFFSET_FINE_STEP = 0.1;
     const LONG_PRESS_INTERVAL_MS = 130;   // 长按连发的间隔
     const LIVE_APPLY_DEBOUNCE_MS = 160;   // 拖动过程中合并重挂，避免每 0.1 秒重建一次轨
@@ -1062,6 +1169,8 @@
             '.pzsub-btns button[data-reload]{grid-column:1 / -1;font-size:12.5px;padding:8px 4px}',
             '.pzsub-btns button[data-reopen]{grid-column:1 / -1;font-size:12.5px;padding:8px 4px;',
             'color:#9fd6ff;border-color:#2f4a6b;background:#16202e}',
+            '.pzsub-btns button[data-estimate]{grid-column:1 / -1;font-size:12.5px;padding:8px 4px;',
+            'color:#ffe0a3;border-color:#5a4a1f;background:#241f14}',
             '.pzsub-hint{margin-top:8px;font-size:11.5px;color:#7d8ba1;min-height:16px}',
         ].join('');
         (document.head || document.documentElement).appendChild(style);
@@ -1136,11 +1245,20 @@
         if (hint) hint.textContent = text;
     }
 
+    function clearPendingEstimate() {
+        if (!state.pendingEstimate) return;
+        state.pendingEstimate = null;
+        const button = state.panelEl && state.panelEl.querySelector('button[data-estimate]');
+        if (button) button.textContent = '按片长估算偏差';
+    }
+
     /**
      * 面板上改动后走这里：先更新显示，再防抖落盘到轨道。
      * 拖动条会连续触发 input，防抖把中间的几十次合并成一两次真正重挂。
      */
     function queueLiveOffset(seconds) {
+        // 用户一旦手动改了值，之前「待确认」的估算就作废
+        clearPendingEstimate();
         state.plannedOffset = clampOffset(seconds);
         refreshPanel();
         clearTimeout(state.liveTimer);
@@ -1165,7 +1283,7 @@
             return;
         }
         if (!state.lastSrt || !video) {
-            state.lastOffset = writeOffset(code, wanted);
+            state.lastOffset = writeOffset(code, wanted, video);
             setPanelHint('已记录 ' + formatOffset(wanted) + '，字幕挂载后自动生效');
             return;
         }
@@ -1176,7 +1294,7 @@
 
         setPanelHint('正在应用…');
         const result = await injectSubtitle(video, state.lastSrt, cues, wanted);
-        state.lastOffset = writeOffset(code, result.offset || 0);
+        state.lastOffset = writeOffset(code, result.offset || 0, video);
 
         // 重挂轨道理论上不动播放位置，这里只做兜底：被意外暂停就恢复
         if (!wasPaused && video.paused) {
@@ -1244,7 +1362,7 @@
         setPanelHint('正在重建字幕轨…');
         removeOwnTracks(video);
         const result = await injectSubtitle(video, state.lastSrt, cues, wanted);
-        state.lastOffset = writeOffset(code || '', result.offset || 0);
+        state.lastOffset = code ? writeOffset(code, result.offset || 0, video) : (result.offset || 0);
         nudgeSeek(video);
         if (!wasPaused && video.paused) {
             try { await video.play(); } catch (err) { log('恢复播放失败', err); }
@@ -1389,12 +1507,14 @@
 
     function openOffsetPanel() {
         ensurePanelStyle();
+        clearPendingEstimate();   // 换视频/重开面板时，旧的待确认估算不再有效
         if (state.panelEl && document.body.contains(state.panelEl)) {
             state.panelEl.style.display = 'block';
             // 屏幕尺寸可能变过（横竖屏切换），恢复后钳一次；
             // 只有已经用 left/top 定位过（拖过）才需要钳
             if (state.panelEl.style.left) clampPanelToViewport(state.panelEl);
-            state.plannedOffset = readOffset(state.lastCode || detectCode() || '');
+            state.plannedOffset = readOffset(
+                state.lastCode || detectCode() || '', state.lastVideo || pickMainVideo());
             refreshPanel();
             return state.panelEl;
         }
@@ -1429,11 +1549,12 @@
             '<button data-reset>重置</button>',
             '<button data-reload>页面内立即重载字幕轨</button>',
             '<button data-reopen>重开小窗以同步字幕</button>',
+            '<button data-estimate>按片长估算偏差</button>',
         ].join('');
 
         const hint = document.createElement('div');
         hint.className = 'pzsub-hint';
-        hint.textContent = '拖动或长按微调｜页面内立即生效；小窗只在弹出时读字幕，改完请重新弹出';
+        hint.textContent = '拖动/长按微调，或点「按片长估算」两次确认｜小窗只在弹出时读字幕';
 
         panel.appendChild(head);
         panel.appendChild(range);
@@ -1445,7 +1566,8 @@
         initPanelDrag(panel);
 
         // 打开时回填当前番号已保存的偏移，避免面板显示值和实际不一致
-        state.plannedOffset = readOffset(state.lastCode || detectCode() || '');
+        state.plannedOffset = readOffset(
+            state.lastCode || detectCode() || '', state.lastVideo || pickMainVideo());
         refreshPanel();
 
         range.addEventListener('input', () => {
@@ -1459,6 +1581,38 @@
         });
         btns.querySelector('button[data-reload]').addEventListener('click', () => {
             reloadSubtitleTrack();
+        });
+        // 两次点击才应用：第一次给估算值，第二次确认。避免「估算」变成静默改轨。
+        btns.querySelector('button[data-estimate]').addEventListener('click', () => {
+            const pending = state.pendingEstimate;
+            if (pending) {
+                const value = pending.offset;
+                clearPendingEstimate();
+                queueLiveOffset(value);
+                toast('已应用估算偏差 ' + formatOffset(value) + '｜可继续手动微调', 3600);
+                return;
+            }
+
+            const code = state.lastCode || detectCode();
+            const video = state.lastVideo || pickMainVideo();
+            let srt = state.lastSrt;
+            if (!srt && code) srt = readCache(code);
+            const cues = (state.lastCues && state.lastCues.length)
+                ? state.lastCues
+                : (srt ? parseSrt(srt) : []);
+
+            const result = estimateOffsetFromDuration(cues, video);
+            if (!result.ok) {
+                setPanelHint('估算失败：' + result.note);
+                toast('估算失败：' + result.note, 3200);
+                return;
+            }
+            const levelText = { high: '较可靠', medium: '中等把握', low: '仅供参考' }[result.level] || '仅供参考';
+            state.pendingEstimate = result;
+            const button = btns.querySelector('button[data-estimate]');
+            button.textContent = '应用估算 ' + (result.offset > 0 ? '+' : '') + result.offset + 's';
+            setPanelHint(result.note + '（' + levelText + '）｜再点一次按钮应用，之后仍可手动微调');
+            toast('估算 ' + formatOffset(result.offset) + '（' + levelText + '）：' + result.note, 4200);
         });
         head.querySelector('.pzsub-x').addEventListener('click', () => {
             const rect = panel.getBoundingClientRect();
